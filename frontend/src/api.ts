@@ -4,20 +4,51 @@ export type StepChoice = { action: string; parameters: string };
 export type Choice = string | Record<string, StepChoice>;
 export type Choices = Record<string, Choice>;
 export type Options = Record<string, unknown>;
+export type TrackingOptions = { enabled: boolean; experiment_name: string };
+export type TrackingStatus = { status: "disabled" | "invalid" | "unavailable" | "failed" | "logged"; message: string; run_id: string | null };
+export type FeatureOperation = { id: string; kind: "numeric_bin" | "arithmetic" | "interaction" | "group_aggregation";
+  inputs: string[]; output: string; params: Record<string, string | number | number[]> };
+export type FeatureEngineeringOptions = { version: 1; operations: FeatureOperation[] };
 export type OptionField = { title: string; type?: string; enum?: string[]; items?: { enum?: string[] }; anyOf?: { type?: string; enum?: string[] }[]; minimum?: number; maximum?: number; exclusiveMinimum?: number; exclusiveMaximum?: number; default?: unknown };
 export type Capabilities = { defaults: Options; options: { properties: Record<string, OptionField> }; formats: string[];
   evaluation?: { properties: { family: OptionField; folds: OptionField } };
   nested_evaluation?: { properties: Record<string, OptionField> } };
-export type EvaluationResult = { family: string; scoring: string; folds: number; results: { scaler: string; mean: number; std: number; scores: number[] }[] };
-export type NestedRequest = { session_id: string; options: Options; family: string; outer_folds: number; inner_folds: number;
-  time_column: string | null; group_column: string | null; selection_counts: number[]; scalers: string[];
+export type EvaluationResult = { family: string; scoring: string; folds: number; results: { scaler: string; mean: number; std: number; scores: number[] }[];
+  model_params?: Record<string, string | number>;
+  contract?: { dataset_fingerprint: string; configuration_fingerprint: string; protocol_version: number } };
+export function buildEvaluationRequest(sessionId: string, datasetFingerprint: string | undefined, options: Options,
+                                       family: string, folds: number, timeColumn: string,
+                                       modelParams: Record<string, string | number> = {}) {
+  return { session_id: sessionId, ...(datasetFingerprint ? { dataset_fingerprint: datasetFingerprint } : {}),
+    options, family, folds, time_column: timeColumn || null, model_params: family === "knn" ? modelParams : {} };
+}
+export type NestedRequest = { session_id: string; dataset_fingerprint?: string; options: Options; family: string; outer_folds: number; inner_folds: number;
+  tracking?: TrackingOptions;
+  time_column: string | null; group_column: string | null; time_gap_rows?: number; selection_counts: number[]; scalers: string[];
   model_params: Record<string, string | number | boolean | null>[] };
+export type FinalPartitionRequest = { session_id: string; dataset_fingerprint?: string; mode: "final_holdout";
+  split: "row" | "group" | "time"; seed: number; stratify: boolean; holdout_fraction: number;
+  group_column: string | null; time_column: string | null; time_gap_rows: number; version: 1 };
+export type FinalPartition = { dataset_fingerprint: string; protocol_fingerprint: string;
+  development_positions: number[]; final_test_positions: number[]; embargo_positions: number[];
+  split: string; seed: number; actual_fraction: number };
+export type FinalResult = { status: "completed"; protocol: "final_holdout_evaluation";
+  tracking?: TrackingStatus;
+  dataset_fingerprint: string; protocol_fingerprint: string; configuration_fingerprint: string;
+  target: string; task: string; family: string; selected_config: { preprocessing: Record<string, unknown>; model: Record<string, unknown> };
+  effective_model_params: Record<string, unknown>;
+  development_row_count: number; final_test_row_count: number; development_positions: number[]; final_test_positions: number[];
+  split: string; seed: number; cv_structure: { outer_folds: number; inner_folds: number; time_gap_rows: number };
+  development_cv_metrics: Record<string, number | number[][]>; final_test_metrics: Record<string, number | number[][] | null>;
+  predictions: Cell[]; targets: Cell[]; selected_features: string[]; warnings: string[] };
 export type NestedFold = { fold: number; train_row_positions: number[]; validation_row_positions: number[];
   predictions: Cell[]; targets: Cell[]; metrics: Record<string, number | number[][]>;
   selected_config: { preprocessing: Record<string, unknown>; model: Record<string, unknown> };
   selected_features: string[]; inner_search: { preprocessing: Record<string, unknown>; model: Record<string, unknown>;
     scores: number[]; mean: number }[]; metric_warnings?: string[]; elapsed_seconds?: number; pipeline_fit_count?: number };
 export type NestedResult = { protocol: string; task: string; split_mode: string; scoring_inner: string;
+  tracking?: TrackingStatus;
+  contract?: { dataset_fingerprint: string; configuration_fingerprint: string; protocol_version: number };
   classes: Cell[] | null; outer_folds: NestedFold[];
   outer_summary: Record<string, { mean: number; std: number | null; folds: number }>;
   global_metrics: Record<string, number | number[][]>;
@@ -42,7 +73,7 @@ export type Feature = {
   detected_type?: string; recommended_visualization?: Visualization[]; relationship_note?: string; target_type?: string;
   display_type_override?: string;
 };
-export type Upload = { session_id: string; filename: string; shape: Shape; columns: string[]; dtypes: Record<string, string>; preview: Row[] };
+export type Upload = { session_id: string; dataset_fingerprint?: string; filename: string; protected?: boolean; shape: Shape; columns: string[]; dtypes: Record<string, string>; preview: Row[] };
 export type Eda = {
   imbalance?: Imbalance | null;
   shape: Shape; features: Feature[]; missing_pct: number; duplicate_count: number; duplicate_examples: Row[];
@@ -72,8 +103,11 @@ export type SelectionDetails = { method: string; selected: string[]; rejected: s
 export type SelectionPreview = { selected: string[]; rejected: string[]; original: string[];
   encoded_count: number; selected_count: number; output_count: number; target_included: boolean;
   expected_rows: number; method: string; warnings: string[]; note: string;
-  details?: SelectionDetails | null; feature_sources?: Record<string, string> };
+  details?: SelectionDetails | null; feature_sources?: Record<string, string>;
+  feature_engineering?: { recipe: Record<string, unknown>; generated: string[];
+    output_schema: string[]; sample: Row[] } };
 export type Result = {
+  dataset_fingerprint?: string; configuration_fingerprint?: string; recipe_schema_version?: number;
   imbalance?: { method: string; before: Imbalance; after: Imbalance; test: Imbalance; synthetic_rows: number; warnings: string[]; parameters: Record<string, number> } | null;
   input_shape: Shape; train_shape: Shape; test_shape: Shape; full_shape: Shape;
   output_columns: string[]; warnings: string[]; downloads: string[];
@@ -87,6 +121,10 @@ export type TransformationReport = {
     drop_reason: string | null; outputs: string[]; parameters: Record<string, unknown>; leakage: number | null }[];
 };
 export const apiRoot = import.meta.env.DEV ? (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000") : "";
+
+export function requireDatasetMatch(expected: string | undefined, actual: string | undefined): void {
+  if (expected && actual !== expected) throw new ApiError("Le résultat concerne un autre jeu de données. Recommencez l’opération.", 409);
+}
 
 /** Resolve an unspecified feature transformation to its recommendation. */
 export function resolvedChoice(choices: Choices, name: string): Choice {
@@ -190,6 +228,12 @@ export function validateResponse(path: string, value: unknown): void {
       output_columns: array(string), warnings: array(string), downloads: array(string), worker: fields({ elapsed_seconds: number, peak_rss_bytes: number }) }),
     evaluate: fields({ family: string, scoring: string, folds: number, results: array(fields({ scaler: string, mean: number, std: number, scores: array(number) })) }),
     "evaluate-nested": nestedCheck,
+    "final-partition": fields({ dataset_fingerprint: string, protocol_fingerprint: string,
+      development_positions: array(count), final_test_positions: array(count), split: string, seed: number }),
+    "evaluate-final": fields({ status: string, protocol: string, dataset_fingerprint: string,
+      protocol_fingerprint: string, configuration_fingerprint: string, target: string,
+      development_row_count: count, final_test_row_count: count, final_test_positions: array(count),
+      final_test_metrics: record(nullable(nestedMetric)), predictions: array(cell), targets: array(cell) }),
     report: fields({ summary: object, features: array(fields({ column: string, type: string, applied: string, dropped: boolean,
       outputs: array(string), parameters: object, drop_reason: nullable(string), leakage: nullable(number) })) }),
     "results-eda": edaCheck,
@@ -230,10 +274,10 @@ export async function downloadFile(sessionId: string, kind: string): Promise<voi
 }
 
 /** Upload a table while reporting actual transmitted bytes, separately from parsing. */
-export function uploadTable(file: File, onProgress: (percent: number) => void): Promise<Upload> {
+export function uploadTable(file: File, onProgress: (percent: number) => void, protectedMode = false): Promise<Upload> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open("POST", apiRoot + "/api/upload");
+    request.open("POST", apiRoot + "/api/upload" + (protectedMode ? "?protected=1" : ""));
     request.responseType = "json";
     request.timeout = 660_000;
     request.upload.onprogress = event => {

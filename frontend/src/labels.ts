@@ -8,6 +8,7 @@ export const operationLabels: Record<string, string> = {
 export const actionLabels: Record<string, string> = {
   TO_NAN: "Convertir en valeur manquante", MERGE: "Fusionner", KEEP: "Garder tel quel",
   IGNORE: "Ignorer", DROP: "Supprimer",
+  KNN: "Plus proches voisins (KNN)",
 };
 
 export const operationLabel = (value: string) => operationLabels[value] ?? value;

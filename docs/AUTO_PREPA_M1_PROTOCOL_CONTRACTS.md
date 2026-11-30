@@ -1,0 +1,39 @@
+# AutoPrépa M1 — protocol and shared contracts
+
+M1 adds the backend-owned contracts in `protocol_contracts.py`. It does not perform final model evaluation, Feature Engineering, custom KNN, or MLflow tracking.
+
+## Recipe and configuration identity
+
+`effective_recipe(PreprocessConfig)` captures every current preprocessing dataclass field, including per-column overrides and existing selection fields. It emits `schema_version: 1`, `preprocessing`, and `feature_engineering: {"operations": []}`. M1 rejects nonempty FE operations; M2 will version the recipe when those operations acquire defined semantics. `serialize_recipe` emits sorted, compact UTF-8 JSON and `deserialize_recipe` validates the exact version/shape. Unsupported values, unknown fields, nonfinite configuration numbers and malformed JSON fail. `configuration_fingerprint` hashes this recipe plus optional computation-affecting protocol/model dictionaries. UI state, timestamps, session IDs and filenames are excluded. The web execution report includes its actual fitted recipe and a configuration hash that also includes export split and imbalance settings. CV responses include the model/candidate protocol in their hash.
+
+## Dataset identity and row provenance
+
+`dataset_fingerprint(DataFrame)` hashes ordered column names, dtype strings, row count and each row's typed values with SHA-256. The DataFrame index is excluded because labels may repeat. Row order therefore changes the hash; filename, file size and modification time do not determine it. Numeric float values use hexadecimal representation; missing values use one marker; dates/times use ISO text. Unsupported object cells raise a clear error. The web upload computes a fingerprint from its normalized loaded table, keeps it in the server session, and returns it to the client. No source values are returned as fingerprint metadata. Note that a SHA-256 identity is not a confidentiality guarantee for a small guessable dataset; only the digest is exposed.
+
+`RowProvenance` identifies an original row by its zero-based source position, independently of DataFrame index labels. Synthetic rows have no source position and must name original parents. `original_rows` builds unique identities. The final partition API returns original source positions and never adds them to model features. Existing nested CV already uses source positions in fold results. Full row lineage across every existing export format remains an M4 integration task; M1 provides the contract and attaches a fitted preprocessor record where source positions are available.
+
+Web execution verifies that retained original train/test source positions are unique and disjoint before resampling. Its report records counts, SHA-256 digests of the ordered position lists, and the synthetic training count. Those IDs are metadata and never appear as model features. The existing separate synthetic-row provenance CSV remains unchanged.
+
+## Fit lineage and scope
+
+`TransformLineage` validates a pipeline-level operation name/kind, recipe version, input/output feature schemas, dataset/configuration SHA-256 digests, unique training source positions, supervised/target-use flags, effect and one of `train`, `inner_train`, `outer_train`, `final_development`, `preview`. Validation/test are invalid fit scopes. `attach_preprocessor_lineage` stores this record on fitted `AutoPreprocessor` instances for web execution and nested-CV inner/outer fits. It is pipeline-level rather than per internal transformer; M2 should add finer operator records when FE operations are implemented. The record is metadata, never a predictor column.
+
+## Evaluation protocol and final partition
+
+`EvaluationProtocol(version=1)` validates `legacy` or `final_holdout`, row/group/time mode, seed, optional row stratification, exactly matching group/time column, and holdout fraction. `partition_final_holdout` accepts only `final_holdout` and reserves source positions before any fit. It returns development and final-test positions, actual fraction and protocol identity. Row splits use deterministic `train_test_split` and optional strict stratification. Group splits use `GroupShuffleSplit` and assert disjoint entities; whole groups may make the actual fraction differ from 10%. Time splits order valid, distinct timestamps and reserve the latest 10%. Contradictory modes or insufficient support fail rather than silently switching to random splitting. No preprocessing, CV or scoring runs in this function.
+
+The new `POST /api/final-partition` request uses `FinalPartitionRequest`, defaults to 10%, and returns source positions for a configured session. `/api/capabilities` publishes its schema and protocol version. Existing `/api/preprocess` keeps `WebOptions.test_size_pct=20`; existing `/api/evaluate` and `/api/evaluate-nested` retain their behavior and output meaning. M4 will consume this partition in a complete final-evaluation protocol.
+
+## Artifact and stale-result compatibility
+
+New trusted Joblib saves include artifact schema version 2, recipe, configuration fingerprint and output feature schema. Loading rejects unsupported versions and metadata mismatches. Legacy trusted version-1 dictionary or bare `AutoPreprocessor` artifacts remain loadable through the existing compatibility path. Joblib remains trusted-local only; metadata checks occur after deserialization and are not a security sandbox.
+
+`SessionRequest` now accepts an optional dataset fingerprint. Old requests remain valid; new clients send the digest, and the backend rejects a mismatch with HTTP 409. The analyze cache key now includes the dataset digest, target, task and effective request options/choices. A successful new analysis with different options/choices removes the prior export. The server keeps only one published export generation per session. React sends the digest on affected requests, verifies it on computation responses, and retains its existing request-generation guards; nested evaluation uses a version counter to discard late responses. Session-scoped GETs remain protected by their unguessable session ID and server-owned upload path. A full server-side revision token for every legacy GET is outside M1's API compatibility change.
+
+Web transformation previews now fit on the same deterministic training rows as recommendations and export (`web_processing.preview`), keeping eventual export test rows out of preview-fitted statistics. Desktop analysis and previews use the same shared split helper (`app_preprocess.preview_train_frame`) before fitting learned diagnostics; direct desktop `run_preprocessing` now creates its analysis from the training partition when no prior analysis is supplied. The preview object remains disposable.
+
+## Verification and remaining work
+
+Unit tests in `tests/unit/test_protocol_contracts.py` cover recipe roundtrip, fingerprints, duplicate indices, provenance, scope validation, deterministic row/group/time holdouts, sentinel isolation and trusted artifact compatibility. `tests/integration/test_protocol_execution.py` covers the unchanged 20% export, report/artifact metadata, the partition route's handler and stale fingerprint guard, server export invalidation after configuration changes, and train-only previews in both interfaces. The broader affected Python modules passed **169 tests** (2 library warnings) with a workspace-local `TEMP`/`TMP`; the full frontend Vitest suite passed **46 tests** and the production build passed. The pre-existing live HTTP integration test stalled in this sandbox even with writable temp storage and was stopped; the route handler was exercised directly, so a complete HTTP transport run remains unverified. The full Python suite was not rerun.
+
+M2 is next: implement real FE operations using this versioned contract; M4 later connects the final partition to CV, fold-local SMOTE and genuine final-test metrics.

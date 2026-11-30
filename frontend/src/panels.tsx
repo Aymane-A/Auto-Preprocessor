@@ -9,6 +9,7 @@ import { actionLabel, operationLabel } from "./labels";
 import { RecommendationExplanation } from "./RecommendationExplanation";
 
 export type Configuration = { mode: "supervised" | "unsupervised"; target: string; task: string };
+export type FinalDraft = { split: "row" | "group" | "time"; column: string; fraction: number; seed: number; gap: number };
 
 function classCounts(counts: Record<string, number>): string {
   return Object.entries(counts).map(([label, count]) => `${label} : ${count}`).join(", ");
@@ -25,8 +26,12 @@ export function suggestedTask(dataset: Upload | null, column: string): string {
 }
 
 /** Collect a local dataset and its learning configuration. */
-export function ImportPanel({ dataset, config, busy, onFile, onChange, onConfigure }: {
+export function ImportPanel({ dataset, config, busy, protectedMode = false,
+  finalDraft = { split: "row", column: "", fraction: 10, seed: 42, gap: 0 },
+  onProtectedChange = () => {}, onFinalDraftChange = () => {}, onFile, onChange, onConfigure }: {
   dataset: Upload | null; config: Configuration; busy: boolean; onFile: (file: File) => void;
+  protectedMode?: boolean; finalDraft?: FinalDraft; onProtectedChange?: (value: boolean) => void;
+  onFinalDraftChange?: (value: FinalDraft) => void;
   onChange: (next: Configuration) => void; onConfigure: () => void;
 }) {
   const [dragging, setDragging] = useState(false);
@@ -34,6 +39,9 @@ export function ImportPanel({ dataset, config, busy, onFile, onChange, onConfigu
     <div className="two-col import-grid">
       <section className="panel">
         <h2>Fichier source</h2>
+        <label><input type="checkbox" checked={protectedMode} disabled={busy || !!dataset}
+          onChange={event => onProtectedChange(event.target.checked)} /> Étude protégée : réserver le test final avant l’exploration</label>
+        {dataset && <p className="muted">Mode du fichier : {dataset.protected ? "étude protégée" : "préparation standard"}. Pour changer de mode, réimportez le fichier.</p>}
         <label className={dragging ? "upload dragging" : "upload"}
           onDragOver={event => { event.preventDefault(); if (!busy) setDragging(true); }}
           onDragLeave={() => setDragging(false)}
@@ -79,12 +87,26 @@ export function ImportPanel({ dataset, config, busy, onFile, onChange, onConfigu
                 </select>
               </label>
             </>}
+            {dataset?.protected && <div className="advanced-grid" aria-label="Réservation du test final">
+              <p className="muted">La réservation est créée après validation de la cible et de la tâche, avant toute analyse. Aperçu brut masqué.</p>
+              <label className="field">Découpage final<select value={finalDraft.split} onChange={event => onFinalDraftChange({ ...finalDraft, split: event.target.value as FinalDraft["split"], column: "", gap: 0 })}>
+                <option value="row">Lignes</option><option value="group">Groupes</option><option value="time">Chronologique</option></select></label>
+              {finalDraft.split !== "row" && <label className="field">Colonne de {finalDraft.split === "group" ? "groupe" : "date"}<select required value={finalDraft.column}
+                onChange={event => onFinalDraftChange({ ...finalDraft, column: event.target.value })}><option value="">Choisir</option>
+                {dataset.columns.filter(name => name !== config.target).map(name => <option key={name}>{name}</option>)}</select></label>}
+              <label className="field">Test final (%)<input type="number" min={1} max={49} required value={finalDraft.fraction}
+                onChange={event => onFinalDraftChange({ ...finalDraft, fraction: event.target.valueAsNumber })} /></label>
+              <label className="field">Graine du découpage<input type="number" min={0} max={4294967295} required value={finalDraft.seed}
+                onChange={event => onFinalDraftChange({ ...finalDraft, seed: event.target.valueAsNumber })} /></label>
+              {finalDraft.split === "time" && <label className="field">Gap temporel (lignes)<input type="number" min={0} max={1000} required value={finalDraft.gap}
+                onChange={event => onFinalDraftChange({ ...finalDraft, gap: event.target.valueAsNumber })} /></label>}
+            </div>}
             <button className="primary" type="submit">Valider et explorer</button>
           </fieldset>
         </form>
       </section>
     </div>
-    {dataset && <section className="panel">
+    {dataset && !dataset.protected && <section className="panel">
       <h2>Aperçu du fichier</h2><p className="muted">{dataset.preview.length} premières lignes</p>
       <DataTable rows={dataset.preview} columns={dataset.columns} />
       <details><summary>Types du fichier source</summary>

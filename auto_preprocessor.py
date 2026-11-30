@@ -38,7 +38,8 @@ from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction import FeatureHasher
 from sklearn.feature_selection import mutual_info_classif, mutual_info_regression
 from sklearn.experimental import enable_iterative_imputer  # noqa: F401
-from sklearn.impute import IterativeImputer, KNNImputer
+from sklearn.impute import IterativeImputer
+from custom_knn import CustomKNNImputer
 from statistical_profile import (DISTRIBUTIONS, OUTLIER_ACTIONS, adjusted_p_values, apply_distribution,
                                  apply_outlier_plan, association,
                                  fit_distribution, missingness_evidence, numerical_cleaning_comparison,
@@ -454,10 +455,10 @@ SUPPORTED_ACTIONS: Dict[str, Dict[str, List[str]]] = {
     "missing": {
         "any": ["AUTO"],
         "numeric": ["AUTO", "MEDIAN", "MEAN", "MODE", "CONSTANT", "MISSING_INDICATOR", "KNN", "ITERATIVE"],
-        "categorical_low": ["AUTO", "MODE", "MISSING_CATEGORY", "CONSTANT"],
-        "categorical_high": ["AUTO", "MODE", "MISSING_CATEGORY", "CONSTANT"],
-        "binary": ["AUTO", "MODE", "MISSING_CATEGORY", "CONSTANT"],
-        "ordinal": ["AUTO", "MODE", "MISSING_CATEGORY", "CONSTANT"],
+        "categorical_low": ["AUTO", "MODE", "MISSING_CATEGORY", "CONSTANT", "KNN"],
+        "categorical_high": ["AUTO", "MODE", "MISSING_CATEGORY", "CONSTANT", "KNN"],
+        "binary": ["AUTO", "MODE", "MISSING_CATEGORY", "CONSTANT", "KNN"],
+        "ordinal": ["AUTO", "MODE", "MISSING_CATEGORY", "CONSTANT", "KNN"],
         "datetime": ["AUTO"], "text": ["AUTO"]},
     "outliers": {"any": ["AUTO"], "numeric": ["AUTO", *OUTLIER_ACTIONS, "ZSCORE", "MODIFIED_ZSCORE", "REPLACE_MEDIAN", "OUTLIER_TO_NAN"],
                  "binary": ["AUTO"], "ordinal": ["AUTO"], "categorical_low": ["AUTO"],
@@ -1176,6 +1177,7 @@ class PreprocessConfig:
     selection_scoring: Optional[str] = None
     selection_include: Optional[List[str]] = None
     selection_exclude: Optional[List[str]] = None
+    feature_engineering: Dict[str, Any] = field(default_factory=lambda: {"version": 1, "operations": []})
 
 
 
@@ -1490,7 +1492,7 @@ class RareCategoryGrouper(BaseEstimator, TransformerMixin):
                 # Remplace nan représenté en string par __MISSING__
                 isna_mask = X[col].isna() | (series.isin(["nan", "None", "<NA>"]))
                 frequent = self.frequent_categories_.get(col, set())
-                
+
                 cleaned = series.where(series.isin(frequent), "__RARE__")
                 cleaned = cleaned.mask(isna_mask, "__MISSING__")
                 X_out[col] = cleaned
@@ -1801,6 +1803,7 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
         self.cleaning_decisions_: Dict[str, Dict[str, Any]] = {}
         self.dataset_cleaning_: Dict[str, Any] = {}
         self.categorical_imputers_: Dict[str, Any] = {}
+        self.categorical_knn_imputers_: Dict[str, Any] = {}
         self.frequency_override_cols_: List[str] = []
         self.custom_encoding_cols_: Dict[str, str] = {}
         self.custom_encoders_: Dict[str, Any] = {}
@@ -1834,6 +1837,7 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
         self.text_cols_: List[str] = []
 
         self.input_columns_: List[str] = []
+        self.feature_engineer_ = None
         self.is_fitted_: bool = False
 
         self._set_logging_level()
@@ -3558,6 +3562,10 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
                     "ITERATIVE": {"applicable": multivariate, "avertissement": "Exige 5 à 10 000 lignes et 2 à 50 colonnes numériques."},
                 }
             if groups in {"categorical_low", "categorical_high"}:
+                step_recs["missing"].setdefault("comparaison", {})["KNN"] = {
+                    "applicable": bool(prep.num_cols_),
+                    "avertissement": "Exige au moins une variable numérique prédictive ; utilise les donneurs du train uniquement.",
+                }
                 category_counts = nonnull.astype(str).value_counts()
                 frequent = int(category_counts.ge(len(s) * self.config.rare_category_threshold).sum())
                 width = frequent + int(frequent < len(category_counts)) + int(missing > 0)
@@ -3772,6 +3780,7 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
         self.auto_imputation_ = {}
         self.column_override_params_ = {}
         self.categorical_imputers_ = {}
+        self.categorical_knn_imputers_ = {}
         self.frequency_override_cols_ = []
         self.target_cat_encoder_ = None
         self.high_rare_grouper_ = None
@@ -3948,6 +3957,23 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
                            + self.frequency_override_cols_ + list(self.compact_category_modes_)
                            + list(self.custom_encoding_cols_))
             if col not in X_work.columns or col not in categorical:
+                continue
+            if mode == "KNN":
+                predictors = [name for name in self.num_cols_ if name in X_work.columns and name != col]
+                if not predictors:
+                    raise ValueError(f"KNN catégoriel pour {col!r} exige au moins une variable numérique prédictive.")
+                params = self.column_override_params_.get(col, {}).get("missing", {})
+                params = params if isinstance(params, dict) else {}
+                imputer = CustomKNNImputer(
+                    n_neighbors=params.get("n_neighbors", 5), metric=params.get("metric", "euclidean"),
+                    weights=params.get("weights", "uniform"), target_columns=(col,),
+                    max_distance_bytes=self.config.max_dense_bytes)
+                columns = predictors + [col]
+                source = X_work[columns].copy()
+                source[predictors] = source[predictors].replace([np.inf, -np.inf], np.nan)
+                source[col] = source[col].astype(object)
+                X_work[col] = imputer.fit_transform(source)[col]
+                self.categorical_knn_imputers_[col] = (imputer, columns)
                 continue
             if mode == "MODE":
                 modes = X_work[col].dropna().mode()
@@ -4295,6 +4321,30 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
         # Post-traitement sur le train : Sélection des colonnes, variance, corrélation et fuites
         X_trans_train = self._transform_components(X_clean)
         self._use_oof_encoding(X_trans_train)
+        from feature_engineering import FeatureEngineer
+        from feature_engineering import validate_fe_config
+        from copy import deepcopy
+        fe_config = deepcopy(validate_fe_config(self.config.feature_engineering))
+        if isinstance(raw_selection_target, pd.Series) and raw_selection_target.name is not None and any(
+                op["output"] == raw_selection_target.name for op in fe_config.get("operations", [])):
+            raise ValueError("Feature Engineering output cannot use the target column name.")
+        fe_name_map = dict(zip(X.columns, self._normalize_column_names(X.iloc[:0]).columns))
+        for operation in fe_config.get("operations", []):
+            operation["inputs"] = [fe_name_map.get(name, name) for name in operation["inputs"]]
+        self.feature_engineer_ = FeatureEngineer(fe_config,
+                                                 max_dense_bytes=self.config.max_dense_bytes)
+        X_trans_train = self.feature_engineer_.fit_transform(X_trans_train)
+        self.feature_engineering_sample_ = X_trans_train[self.feature_engineer_.generated_features_].head(10).copy()
+        from protocol_contracts import effective_recipe
+        self.feature_engineer_.source_recipe_ = effective_recipe(self.config)
+        supervised_names = set()
+        if self.target_cat_encoder_ is not None:
+            supervised_names.update(self.target_cat_encoder_.get_feature_names_out(self.high_card_cols_))
+        supervised_names.update(f"{name}_loo" for name in (self._loo_train_ or {}))
+        needs_oof_derived = any(supervised_names.intersection(op["inputs"])
+                                for op in self.feature_engineer_.recipe_["operations"])
+        self._fe_train_values_ = (X_trans_train[self.feature_engineer_.generated_features_].copy()
+                                  if needs_oof_derived else None)
         self._fit_post_processing(X_trans_train, y_arr, raw_X=X, raw_y=raw_selection_target)
 
         self.is_fitted_ = True
@@ -4320,15 +4370,19 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
             standardized = (data.to_numpy() - mu) / sd
             try:
                 if method == "KNN":
-                    k = 5
+                    settings = []
                     for col in cols:
                         params = self.column_override_params_.get(col, {}).get("missing", {})
-                        if isinstance(params, dict) and "n_neighbors" in params:
-                            k = int(params["n_neighbors"])
-                            break
-                    if k < 1:
-                        raise ValueError("n_neighbors doit être ≥ 1.")
-                    imputer = KNNImputer(n_neighbors=k, keep_empty_features=True)
+                        params = params if isinstance(params, dict) else {}
+                        settings.append((params.get("n_neighbors", 5), params.get("metric", "euclidean"),
+                                         params.get("weights", "uniform")))
+                    if len(set(settings)) != 1:
+                        raise ValueError("Les colonnes KNN numériques doivent partager voisins, distance et poids.")
+                    k, metric, weights = settings[0]
+                    imputer = CustomKNNImputer(n_neighbors=k, metric=metric, weights=weights,
+                                                target_columns=tuple(self.num_cols_.index(col) for col in cols),
+                                                scale_numeric=False,
+                                                max_distance_bytes=self.config.max_dense_bytes)
                 else:
                     # Older sklearn masks all observations with keep_empty_features=True.
                     mask = data.notna().any(axis=0).to_numpy()
@@ -4452,6 +4506,12 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
         for col, value in self.categorical_imputers_.items():
             if col in X_clean.columns:
                 X_clean[col] = X_clean[col].fillna(value)
+        for col, (imputer, columns) in getattr(self, "categorical_knn_imputers_", {}).items():
+            source = pd.DataFrame({name: X_clean[name] if name in X_clean else np.nan
+                                   for name in columns}, index=X_clean.index)
+            source[columns[:-1]] = source[columns[:-1]].replace([np.inf, -np.inf], np.nan)
+            source[col] = source[col].astype(object)
+            X_clean[col] = imputer.transform(source)[col]
         parts = []
 
         # 1. Numériques
@@ -4778,6 +4838,11 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
                 raise ValueError("Impossible de forcer une colonne supprimée pour identifiant, fuite ou qualité.")
             groups = {name: [feature for feature in cols if feature == name or feature.startswith(name + "_")]
                       for name in includes | excludes}
+            if self.feature_engineer_ is not None:
+                for operation in self.feature_engineer_.recipe_["operations"]:
+                    for source in operation["inputs"]:
+                        if source in groups:
+                            groups[source].append(operation["output"])
             if any(not group for group in groups.values() if group is not None):
                 raise ValueError("Une colonne manuelle n'a aucune sortie encodée disponible.")
             forced = {feature for name in includes for feature in groups[name] if feature in retained_after_var}
@@ -4832,6 +4897,11 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
             retained[retained] = self._last_keep_positions_
             self._last_keep_positions_ = retained
         self._use_oof_encoding(X_out)
+        if self._fe_train_values_ is not None and len(X_out) == len(self._fe_train_values_):
+            for name in self.feature_engineer_.generated_features_:
+                if name in X_out:
+                    X_out[name] = self._fe_train_values_[name].to_numpy()
+        self._fe_train_values_ = None
         return X_out
 
     def _use_oof_encoding(self, X_out: pd.DataFrame) -> None:
@@ -4870,6 +4940,8 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
 
         # Transformation par composant
         X_trans = self._transform_components(X_clean)
+        if getattr(self, "feature_engineer_", None) is not None:
+            X_trans = self.feature_engineer_.transform(X_trans)
 
         # Aligner strictement sur les colonnes retenues au fit
         check_dense_allocation(len(X_clean), sum(
@@ -5122,7 +5194,7 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
         lines.append(f"Tâche ML                : {rep['tache_detectee'].upper()}")
         lines.append(f"Dimensions initiales    : {rep['nb_features_initiales']} colonnes")
         lines.append(f"Dimensions finales      : {rep['nb_features_finales']} features numériques")
-        
+
         if "minority_class_ratio" in rep["analyse_cible"]:
             lines.append(f"Ratio classe minoritaire: {rep['analyse_cible']['minority_class_ratio']:.1%}")
         if "skewness" in rep["analyse_cible"]:
@@ -5153,9 +5225,15 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
 
     def save(self, path: str) -> None:
         """Sauvegarde l'instance avec ses métadonnées et sa configuration."""
+        from protocol_contracts import ARTIFACT_VERSION, configuration_fingerprint, effective_recipe
+        recipe = effective_recipe(self.config)
         payload = {
             "model": self,
             "version": "1.0.0",
+            "artifact_schema_version": ARTIFACT_VERSION,
+            "recipe": recipe,
+            "configuration_fingerprint": configuration_fingerprint(recipe),
+            "output_features": list(getattr(self, "final_feature_names_", [])),
             "timestamp": datetime.datetime.now().isoformat(),
             "config": self.config,
         }
@@ -5175,14 +5253,52 @@ class AutoPreprocessor(BaseEstimator, TransformerMixin):
         """
         payload = joblib.load(path)
         if isinstance(payload, dict) and "model" in payload:
+            from protocol_contracts import ARTIFACT_VERSION, configuration_fingerprint, effective_recipe, validate_recipe
+            version = payload.get("artifact_schema_version", 1)
+            if version not in {1, 2, ARTIFACT_VERSION}:
+                raise ValueError(f"Unsupported preprocessing artifact version: {version!r}.")
             logger.info(f"AutoPreprocessor version {payload.get('version')} chargé depuis '{path}'")
             obj = payload["model"]
+            if not hasattr(obj.config, "feature_engineering"):
+                obj.config.feature_engineering = {"version": 1, "operations": []}
+            if not hasattr(obj, "feature_engineer_"):
+                obj.feature_engineer_ = None
+            if version in {2, ARTIFACT_VERSION}:
+                recipe = validate_recipe(payload.get("recipe"))
+                expected = effective_recipe(obj.config)
+                if version == 2:
+                    expected = {"schema_version": 1, "preprocessing": {k: v for k, v in expected["preprocessing"].items()
+                                                                    if k != "feature_engineering"},
+                                "feature_engineering": {"operations": []}}
+                if recipe != expected or payload.get("configuration_fingerprint") != configuration_fingerprint(recipe):
+                    raise ValueError("Preprocessing artifact configuration fingerprint mismatch.")
+                if payload.get("output_features") != list(getattr(obj, "final_feature_names_", [])):
+                    raise ValueError("Preprocessing artifact feature schema mismatch.")
         elif isinstance(payload, AutoPreprocessor):
             obj = payload
         else:
             raise TypeError(f"Le fichier '{path}' ne contient pas d'objet AutoPreprocessor valide.")
         if not isinstance(obj, cls):
             raise TypeError("Le contenu du modèle joblib est incompatible.")
+        if not hasattr(obj.config, "feature_engineering"):
+            obj.config.feature_engineering = {"version": 1, "operations": []}
+        if not hasattr(obj, "feature_engineer_"):
+            obj.feature_engineer_ = None
+        if not hasattr(obj, "categorical_knn_imputers_"):
+            obj.categorical_knn_imputers_ = {}
+        if "KNN" in getattr(obj, "multivariate_imputers_", {}):
+            imputer, columns, means, scales = obj.multivariate_imputers_["KNN"]
+            if type(imputer).__module__.startswith("sklearn.impute") and type(imputer).__name__ == "KNNImputer":
+                fitted = getattr(imputer, "_fit_X", None)
+                if fitted is None or np.asarray(fitted).ndim != 2:
+                    raise ValueError("Legacy KNN imputer artifact has no valid fitted donor matrix.")
+                positions = tuple(obj.num_cols_.index(col) for col in columns)
+                migrated = CustomKNNImputer(n_neighbors=imputer.n_neighbors, target_columns=positions,
+                                             scale_numeric=False, max_distance_bytes=obj.config.max_dense_bytes)
+                migrated.fit(fitted)
+                obj.multivariate_imputers_["KNN"] = (migrated, columns, means, scales)
+            elif not isinstance(imputer, CustomKNNImputer) or getattr(imputer, "implementation_version_", None) != 1:
+                raise ValueError("Incompatible KNN imputer artifact.")
         # F2 : compatibilite ascendante - attributs absents dans anciens fichiers joblib
         if not hasattr(obj, "numeric_string_cols_"):
             obj.numeric_string_cols_ = {}

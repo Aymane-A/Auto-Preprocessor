@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, validateResponse } from "./api";
-import type { Capabilities, NestedResult } from "./api";
-import { buildNestedRequest, NestedResults } from "./NestedEvaluation";
+import type { Capabilities, FinalPartition, FinalResult, NestedResult } from "./api";
+import { buildNestedRequest, finalResultMatchesReservation, NestedEvaluationPanel, NestedResults } from "./NestedEvaluation";
 
 const catalog: Capabilities = {
   defaults: {}, formats: [], options: { properties: { selection_method: { title: "Sélection", enum: ["auto", "kbest", "chi2", "rfecv", "percentile"] } } },
@@ -22,6 +22,26 @@ const columns = ["signal", "category", "group", "when"];
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Nested CV contract", () => {
+  it("shows pending final evaluation without fabricated metrics", () => {
+    const html = renderToStaticMarkup(<NestedEvaluationPanel sessionId="s" datasetFingerprint="a" columns={["x", "target"]}
+      target="target" task="classification" options={{}} busy={false} onTaskChange={() => {}} />);
+    expect(html).toContain("Test final non évalué");
+    expect(html).toContain("Enregistrer les métriques dans MLflow (facultatif)");
+    expect(html).toContain('type="checkbox"');
+    expect(html).not.toContain("Test final</th>");
+  });
+  it("accepts only a completed final result for the current reservation", () => {
+    const reservation = { dataset_fingerprint: "a", protocol_fingerprint: "p",
+      development_positions: [0, 1], final_test_positions: [2], embargo_positions: [],
+      split: "row", seed: 42, actual_fraction: 1 / 3 } as FinalPartition;
+    const final = { status: "completed", protocol: "final_holdout_evaluation", dataset_fingerprint: "a",
+      protocol_fingerprint: "p", final_test_positions: [2], final_test_row_count: 1,
+      predictions: [1], targets: [1] } as FinalResult;
+    expect(finalResultMatchesReservation(final, reservation, "a")).toBe(true);
+    expect(finalResultMatchesReservation({ ...final, final_test_positions: [3] }, reservation, "a")).toBe(false);
+    expect(finalResultMatchesReservation({ ...final, dataset_fingerprint: "b" }, reservation, "a")).toBe(false);
+    expect(finalResultMatchesReservation({ ...final, predictions: [] }, reservation, "a")).toBe(false);
+  });
   it("builds exact binary, group, time and regression requests", () => {
     const binary = buildNestedRequest(draft, catalog, columns);
     expect(binary).toEqual({ session_id: "s", options: { random_state: 7, selection_method: "kbest" },
@@ -46,6 +66,16 @@ describe("Nested CV contract", () => {
     expect(() => buildNestedRequest({ ...draft, modelParams: "oops" }, catalog, columns)).toThrow("JSON");
     expect(() => buildNestedRequest({ ...draft, counts: "2,4,6,8", scalers: ["none", "standard", "minmax"], modelParams: '[{}, {}]' }, catalog, columns)).toThrow("16");
     expect(() => buildNestedRequest({ ...draft, method: "chi2", counts: "", task: "regression", family: "linear", split: "kfold" }, catalog, columns)).toThrow("classification");
+  });
+
+  it("accepts only the project KNN settings", () => {
+    const knnCatalog = { ...catalog, nested_evaluation: { properties: { ...catalog.nested_evaluation!.properties,
+      family: { title: "Modèle", enum: ["knn"] } } } } as Capabilities;
+    const request = buildNestedRequest({ ...draft, family: "knn", counts: "", scalers: [],
+      modelParams: '[{"n_neighbors": 5, "metric": "manhattan", "weights": "distance"}]' }, knnCatalog, columns);
+    expect(request.model_params).toEqual([{ n_neighbors: 5, metric: "manhattan", weights: "distance" }]);
+    expect(() => buildNestedRequest({ ...draft, family: "knn", counts: "", scalers: [],
+      modelParams: '[{"algorithm": "auto"}]' }, knnCatalog, columns)).toThrow("KNN");
   });
 
   it("posts to the nested endpoint and refuses a fabricated successful result", async () => {

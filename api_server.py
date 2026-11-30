@@ -28,7 +28,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from isolated_processing import ProcessLimits, run_isolated
 import web_processing as work
-from web_contracts import AnalysisRequest, Evaluation, NestedEvaluation, Execute, Preview, SessionRequest, WebOptions
+from web_contracts import AnalysisRequest, EncodingAssistantRequest, Evaluation, NestedEvaluation, FinalEvaluation, Execute, Preview, SessionRequest, WebOptions, FinalPartitionRequest
+from protocol_contracts import RECIPE_VERSION, PROTOCOL_VERSION
+from experiment_tracking import track_completed
+from encoding_assistant import check_connection, recommend
 
 LOG = logging.getLogger(__name__)
 MIB = 1024 ** 2
@@ -42,6 +45,7 @@ class Configure(SessionRequest):
     mode: Literal["supervised", "unsupervised"]
     target: str | None = None
     task: Literal["auto", "classification", "regression"] = "auto"
+    final_protocol: FinalPartitionRequest | None = None
 
 
 @dataclass
@@ -51,11 +55,18 @@ class Session:
     path: Path
     name: str
     expires: float
+    dataset_fingerprint: str = ""
     target: str | None = None
     task: str = "auto"
     configured: bool = False
     output: Path | None = None
+    output_key: str | None = None
     analysis_key: str | None = None
+    final_reservation: dict | None = None
+    final_protocol: dict | None = None
+    final_evaluated: bool = False
+    final_tracking: dict | None = None
+    protected: bool = False
     lock: Lock = field(default_factory=Lock)
 
 
@@ -80,7 +91,7 @@ class SessionStore:
             shutil.rmtree(session.folder, ignore_errors=True)
 
     @contextmanager
-    def use(self, key, *, configured=True):
+    def use(self, key, *, configured=True, expected_fingerprint=None):
         """Pin a session for the duration of an operation."""
         self.clean()
         with self.lock:
@@ -92,6 +103,8 @@ class SessionStore:
         try:
             if configured and not session.configured:
                 raise HTTPException(409, "Configurez la session avant de continuer.")
+            if expected_fingerprint is not None and expected_fingerprint != session.dataset_fingerprint:
+                raise HTTPException(409, "Le jeu de données a changé ; rechargez les résultats.")
             yield session
         finally:
             session.expires = time.monotonic() + self.ttl
@@ -266,18 +279,20 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
         """Stream, validate and register a dataset in a random session."""
         store = app.state.store
         await run_in_threadpool(store.clean)
+        protected = request.query_params.get("protected") == "1"
         key = secrets.token_urlsafe(24)
         folder = store.root / key
         folder.mkdir()
         try:
             path, name = await stream_upload(request, folder, limit)
-            result, usage = await run_in_threadpool(lambda: isolated(work.upload_summary, path, limit, limits=limits))
+            result, usage = await run_in_threadpool(lambda: isolated(work.upload_summary, path, limit, protected, limits=limits))
             with store.lock:
-                store.sessions[key] = Session(folder, path, name, time.monotonic() + ttl)
+                store.sessions[key] = Session(folder, path, name, time.monotonic() + ttl,
+                                              result["dataset_fingerprint"], protected=protected)
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             raise
-        return {"session_id": key, "filename": name, **result, "worker": usage}
+        return {"session_id": key, "filename": name, **result, "protected": protected, "worker": usage}
 
     @app.post("/api/config")
     def configure(body: Configure):
@@ -286,23 +301,45 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
             raise HTTPException(422, "Sélectionnez une cible uniquement en mode supervisé.")
         if body.mode == "unsupervised" and body.task != "auto":
             raise HTTPException(422, "La tâche doit être automatique en mode non supervisé.")
-        with app.state.store.use(body.session_id, configured=False) as session:
+        with app.state.store.use(body.session_id, configured=False,
+                                 expected_fingerprint=body.dataset_fingerprint) as session:
+            if session.protected and (body.mode != "supervised" or body.task not in {"classification", "regression"}
+                                      or body.final_protocol is None):
+                raise HTTPException(422, "Le protocole protégé exige une cible, une tâche explicite et un découpage final.")
+            if not session.protected and body.final_protocol is not None:
+                raise HTTPException(422, "Ce fichier a été importé en mode standard ; réimportez-le en mode protégé.")
+            if session.final_evaluated:
+                raise HTTPException(409, "Le test final a déjà été évalué ; importez à nouveau le fichier.")
             isolated(work.validate_config, session.path, limit, body.target, body.task, limits=limits)
-            if (session.target, session.task) != (body.target, body.task):
+            protocol = body.final_protocol.model_dump(exclude={"session_id", "dataset_fingerprint"}) if body.final_protocol else None
+            if body.final_protocol and (body.final_protocol.session_id != body.session_id
+                                        or body.final_protocol.dataset_fingerprint != session.dataset_fingerprint):
+                raise HTTPException(409, "Protocole final lié à un autre fichier.")
+            reservation = isolated(work.final_partition, session.path, limit, body.target, protocol,
+                                   limits=limits)[0] if protocol else None
+            changed = ((session.target, session.task) != (body.target, body.task)
+                       or session.final_protocol != protocol)
+            if changed:
                 session.analysis_key = None
                 (session.folder / "analysis.json").unlink(missing_ok=True)
                 (session.folder / "analysis.joblib").unlink(missing_ok=True)
-            if (session.target, session.task) != (body.target, body.task) and session.output:
+            if changed and session.output:
                 shutil.rmtree(session.output, ignore_errors=True)
                 session.output = None
+                session.output_key = None
+            session.final_protocol = protocol
+            session.final_reservation = reservation
             session.target, session.task, session.configured = body.target, body.task, True
-        return {"mode": body.mode, "target": body.target, "task": body.task}
+        return {"mode": body.mode, "target": body.target, "task": body.task,
+                "dataset_fingerprint": session.dataset_fingerprint,
+                "reservation": {**reservation, "dataset_fingerprint": session.dataset_fingerprint} if reservation else None}
 
     @app.get("/api/eda/{session_id}")
     def dataset_eda(session_id: str):
         """Return descriptive statistics and bounded association matrices."""
         with app.state.store.use(session_id) as session:
-            return isolated(work.eda, session.path, limit, session.target, session.task, limits=limits)[0]
+            return isolated(work.eda, session.path, limit, session.target, session.task,
+                            session.final_reservation if session.protected else None, limits=limits)[0]
 
     @app.delete("/api/session/{session_id}")
     def close_session(session_id: str):
@@ -316,25 +353,32 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
     def column_eda(session_id: str, column: str, display_type: Literal["AUTO", "FORCE_NUMERIC", "FORCE_CATEGORICAL", "FORCE_DATE", "FORCE_TEXT"] = "AUTO"):
         """Return distribution and boxplot data for one dataset column."""
         with app.state.store.use(session_id) as session:
-            return isolated(work.feature_eda, session.path, limit, column, session.target, session.task, display_type, limits=limits)[0]
+            return isolated(work.feature_eda, session.path, limit, column, session.target, session.task, display_type,
+                            session.final_reservation if session.protected else None, limits=limits)[0]
 
     @app.post("/api/analyze")
     def analyze(body: AnalysisRequest):
         """Return justified preprocessing recommendations."""
-        with app.state.store.use(body.session_id) as session:
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
             started = time.monotonic()
-            payload = body.model_dump()
+            payload = body.model_dump(exclude={"session_id", "dataset_fingerprint"})
             key = hashlib.sha256(json.dumps(
-                [session.target, session.task, payload], sort_keys=True, ensure_ascii=False,
+                [session.dataset_fingerprint, session.target, session.task,
+                 session.final_reservation["protocol_fingerprint"] if session.protected else None, payload], sort_keys=True, ensure_ascii=False,
             ).encode("utf-8")).hexdigest()
             cached = session.folder / "analysis.json"
             if session.analysis_key == key and cached.is_file():
+                if session.output is not None and session.output_key != key:
+                    shutil.rmtree(session.output, ignore_errors=True)
+                    session.output = None
+                    session.output_key = None
                 result = json.loads(cached.read_text(encoding="utf-8"))
                 LOG.info("Recommandations en cache : %.3f s", time.monotonic() - started)
                 return JSONResponse(result, headers={"X-Analysis-Cache": "HIT"})
             try:
                 result, usage = isolated(work.analyze, session.path, limit, session.target, session.task,
-                                         payload["options"], payload["choices"], session.folder / "analysis.joblib", limits=limits)
+                                         payload["options"], payload["choices"], session.folder / "analysis.joblib",
+                                         session.final_reservation if session.protected else None, limits=limits)
             except HTTPException as exc:
                 LOG.warning("Échec des recommandations après %.3f s (HTTP %s)",
                             time.monotonic() - started, exc.status_code)
@@ -345,16 +389,36 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
             pending = session.folder / "analysis.tmp"
             pending.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False), encoding="utf-8")
             pending.replace(cached)
+            if session.output is not None and session.output_key != key:
+                shutil.rmtree(session.output, ignore_errors=True)
+                session.output = None
+                session.output_key = None
             session.analysis_key = key
             LOG.info("Recommandations calculées : %.3f s, worker %.3f s, pic %s octets",
                      time.monotonic() - started, usage["elapsed_seconds"], usage["peak_rss_bytes"])
             return JSONResponse(result, headers={"X-Analysis-Cache": "MISS"})
 
+    @app.get("/api/encoding-assistant/check")
+    def encoding_assistant_check():
+        return check_connection()
+
+    @app.post("/api/encoding-assistant/recommend")
+    def encoding_assistant_recommend(body: EncodingAssistantRequest):
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            if not session.configured:
+                raise HTTPException(409, "Configurez d'abord la tâche.")
+            metadata = isolated(work.encoding_assistant_metadata, session.path, limit,
+                                session.target, session.task, body.options.model_dump(),
+                                body.choices, body.features,
+                                session.final_reservation if session.protected else None, limits=limits)[0]
+            return recommend(metadata, session.task)
+
     @app.post("/api/selection-preview")
     def selection_preview(body: AnalysisRequest):
-        with app.state.store.use(body.session_id) as session:
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
             return isolated(work.selection_preview, session.path, limit, session.target, session.task,
-                            body.options.model_dump(), body.choices, limits=limits)[0]
+                            body.options.model_dump(), body.choices,
+                            session.final_reservation if session.protected else None, limits=limits)[0]
 
     @app.get("/api/capabilities")
     def capabilities():
@@ -367,24 +431,103 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
         nested_evaluation = NestedEvaluation.model_json_schema()
         nested_evaluation["properties"]["family"]["enum"] = evaluation["properties"]["family"]["enum"]
         return {"options": WebOptions.model_json_schema(), "defaults": WebOptions().model_dump(),
+                "recipe_schema_version": RECIPE_VERSION, "protocol_version": PROTOCOL_VERSION,
+                "final_partition": FinalPartitionRequest.model_json_schema(),
                 "evaluation": evaluation,
                 "nested_evaluation": nested_evaluation,
+                "final_evaluation": FinalEvaluation.model_json_schema(),
                 "formats": sorted(SUFFIXES), "session_ttl_seconds": ttl,
                 "limits": {"upload_bytes": limit, "worker_bytes": limits.memory_bytes, "timeout_seconds": limits.timeout_seconds}}
 
     @app.post("/api/evaluate")
     def evaluate(body: Evaluation):
-        with app.state.store.use(body.session_id) as session:
-            return isolated(work.evaluate, session.path, limit, session.target, session.task,
-                            body.options.model_dump(), body.family, body.folds, body.time_column, body.candidates, limits=limits)[0]
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            if session.final_protocol is not None:
+                reserved = session.final_protocol
+                if reserved["split"] == "group":
+                    raise HTTPException(422, "La comparaison exploratoire ne prend pas en charge les plis groupés ; utilisez la Nested CV.")
+                if reserved["split"] == "time" and body.time_column != reserved["time_column"]:
+                    raise HTTPException(422, "Utilisez la colonne temporelle de la réservation.")
+                if reserved["split"] == "time" and reserved["time_gap_rows"]:
+                    raise HTTPException(422, "La comparaison exploratoire ne prend pas en charge le gap temporel ; utilisez la Nested CV.")
+            result = isolated(work.evaluate, session.path, limit, session.target, session.task,
+                            body.options.model_dump(), body.family, body.folds, body.time_column, body.candidates,
+                            body.model_params, session.final_reservation, limits=limits)[0]
+            result["tracking"] = track_completed("cv", result,
+                {**body.model_dump(), "task": session.task}, body.tracking.model_dump())
+            return result
 
     @app.post("/api/evaluate-nested")
     def evaluate_nested(body: NestedEvaluation):
-        with app.state.store.use(body.session_id) as session:
-            return isolated(work.evaluate_nested, session.path, limit, session.target, session.task,
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            if session.final_protocol is not None:
+                reserved = session.final_protocol
+                if (body.group_column != reserved["group_column"]
+                        or body.time_column != reserved["time_column"]
+                        or body.time_gap_rows != reserved["time_gap_rows"]):
+                    raise HTTPException(422, "La stratégie Nested CV doit correspondre à la réservation finale.")
+            result = isolated(work.evaluate_nested, session.path, limit, session.target, session.task,
                             body.options.model_dump(), body.family, body.outer_folds,
                             body.inner_folds, body.time_column, body.group_column,
-                            body.selection_counts, body.scalers, body.model_params, limits=limits)[0]
+                            body.selection_counts, body.scalers, body.model_params,
+                            body.time_gap_rows, session.final_reservation, limits=limits)[0]
+            result["tracking"] = track_completed("nested_cv", result,
+                {**body.model_dump(), "task": session.task}, body.tracking.model_dump())
+            return result
+
+    @app.post("/api/evaluate-final")
+    def evaluate_final(body: FinalEvaluation):
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            if session.final_evaluated:
+                raise HTTPException(409, "Le test final a déjà été évalué dans cette session. Importez à nouveau pour une nouvelle étude.")
+            if session.final_reservation is None or session.final_protocol != body.protocol.model_dump(exclude={"session_id", "dataset_fingerprint"}):
+                raise HTTPException(409, "Réservez le test final avec ce protocole avant le calcul.")
+            result = isolated(work.evaluate_final, session.path, limit, session.target, session.task,
+                            body.options.model_dump(), body.family, body.outer_folds, body.inner_folds,
+                            body.time_column, body.group_column, body.selection_counts, body.scalers,
+                            body.model_params,
+                            body.protocol.model_dump(exclude={"session_id", "dataset_fingerprint"}),
+                            body.time_gap_rows, session.final_reservation, limits=limits)[0]
+            pending = session.folder / "final_evaluation.tmp"
+            pending.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+            pending.replace(session.folder / "final_evaluation.json")
+            session.final_evaluated = True
+            session.final_tracking = track_completed("final_holdout", result,
+                {**body.model_dump(), "task": session.task}, body.tracking.model_dump())
+            result["tracking"] = session.final_tracking
+            return result
+
+    @app.get("/api/final-result/{session_id}")
+    def final_result(session_id: str):
+        with app.state.store.use(session_id) as session:
+            stored = session.folder / "final_evaluation.json"
+            if not session.final_evaluated or not stored.is_file():
+                raise HTTPException(404, "Le test final n'a pas été évalué.")
+            result = json.loads(stored.read_text(encoding="utf-8"))
+            if (result.get("dataset_fingerprint") != session.dataset_fingerprint
+                    or result.get("target") != session.target or result.get("task") != session.task
+                    or session.final_reservation is None
+                    or result.get("protocol_fingerprint") != session.final_reservation["protocol_fingerprint"]):
+                raise HTTPException(409, "Le résultat final ne correspond plus à la session configurée.")
+            result["tracking"] = session.final_tracking or {"status": "disabled", "message": "", "run_id": None}
+            return result
+
+    @app.post("/api/final-partition")
+    def final_partition(body: FinalPartitionRequest):
+        """Reserve original rows only; M1 does not train or score a final model."""
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            if session.final_evaluated:
+                raise HTTPException(409, "Le test final a déjà été évalué dans cette session.")
+            protocol = body.model_dump(exclude={"session_id", "dataset_fingerprint"})
+            if session.protected:
+                if session.final_protocol != protocol or session.final_reservation is None:
+                    raise HTTPException(409, "Modifiez le protocole à l'import et revalidez la configuration.")
+                return {**session.final_reservation, "dataset_fingerprint": session.dataset_fingerprint}
+            result = isolated(work.final_partition, session.path, limit, session.target,
+                              protocol, limits=limits)[0]
+            session.final_protocol = protocol
+            session.final_reservation = result
+            return {**result, "dataset_fingerprint": session.dataset_fingerprint}
 
     @app.get("/api/results-eda/{session_id}")
     def results_eda(session_id: str):
@@ -395,7 +538,7 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
 
     @app.post("/api/export-excel")
     def export_excel(body: SessionRequest):
-        with app.state.store.use(body.session_id) as session:
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
             if session.output is None:
                 raise HTTPException(404, "Lancez le traitement avant de préparer l’export Excel.")
             isolated(work.export_excel, session.output, limits=limits)
@@ -404,15 +547,21 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
     @app.post("/api/preview")
     def preview(body: Preview):
         """Return the before/after preview for one selected transformation."""
-        with app.state.store.use(body.session_id) as session:
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
             return isolated(work.preview, session.path, limit, session.target, session.task, body.column, body.model_dump()["choice"], body.options.model_dump(),
                             session.folder / "analysis.joblib",
+                            session.final_reservation if session.protected else None,
                             limits=limits)[0]
 
     @app.post("/api/preprocess")
     def preprocess(body: Execute):
         """Fit and atomically publish a new set of session exports."""
-        with app.state.store.use(body.session_id) as session:
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            if session.protected:
+                raise HTTPException(409, "L'export 20 % est un flux distinct ; ouvrez une session standard pour l'exécuter.")
+            payload = body.model_dump(exclude={"session_id", "dataset_fingerprint"})
+            key = hashlib.sha256(json.dumps([session.dataset_fingerprint, session.target,
+                session.task, payload], sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
             output = Path(tempfile.mkdtemp(prefix="export-", dir=session.folder))
             try:
                 result, usage = isolated(work.execute, session.path, limit, session.target, session.task,
@@ -424,6 +573,7 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
             if session.output:
                 shutil.rmtree(session.output, ignore_errors=True)
             session.output = output
+            session.output_key = key
             LOG.info("Prétraitement terminé : worker %.3f s, pic %s octets ; étapes réelles %s",
                      usage["elapsed_seconds"], usage["peak_rss_bytes"], json.dumps(result.get("timings", {})))
             return {**result, "worker": usage}

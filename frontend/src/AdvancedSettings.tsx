@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { Capabilities, EvaluationResult, Options } from "./api";
 import { DataTable } from "./components";
+import { KnnFields, defaultKnnModel, validateKnnSettings } from "./KnnSettings";
 
 const structured = ["value_bounds", "ordinal_orders", "keep_columns", "selection_include", "selection_exclude"];
 const groups: Record<string, string[]> = {
@@ -76,11 +77,12 @@ export function AdvancedSettings({ options, busy, onApply, onImport }: { options
   </details></section>;
 }
 
-export function EvaluationPanel({ columns, supervised, busy, result, onEvaluate }: {
-  columns: string[]; supervised: boolean; busy: boolean; result: EvaluationResult | null;
-  onEvaluate: (family: string, folds: number, timeColumn: string) => void;
+export function EvaluationPanel({ columns, supervised, task, busy, result, onEvaluate }: {
+  columns: string[]; supervised: boolean; task: string; busy: boolean; result: EvaluationResult | null;
+  onEvaluate: (family: string, folds: number, timeColumn: string, modelParams: Record<string, string | number>) => void;
 }) {
   const [family, setFamily] = useState("linear");
+  const [knn, setKnn] = useState({ ...defaultKnnModel });
   const [folds, setFolds] = useState(3);
   const [time, setTime] = useState("");
   const [catalog, setCatalog] = useState<Capabilities | null>(null);
@@ -96,20 +98,42 @@ export function EvaluationPanel({ columns, supervised, busy, result, onEvaluate 
     return () => { cancelled = true; };
   }, [retry]);
   const evaluation = catalog?.evaluation?.properties;
+  useEffect(() => { if (task === "regression" && family === "logistic") setFamily("linear"); }, [task, family]);
+  const usedKnn = result?.family === "knn" && result.model_params
+    && typeof result.model_params.n_neighbors === "number"
+    && ["euclidean", "manhattan"].includes(String(result.model_params.metric))
+    && ["uniform", "distance"].includes(String(result.model_params.weights))
+    ? result.model_params : null;
   return <section className="panel"><details><summary>Validation croisée des mises à l’échelle</summary>
     <p>Cet essai fixe les règles globales pour comparer uniquement l’échelle et réajuste le préprocesseur dans chaque pli. Entre 20 et 5 000 cibles renseignées sont nécessaires. Une évaluation indépendante reste nécessaire pour mesurer le choix retenu.</p>
     {!supervised ? <p className="muted">Choisissez une cible pour réaliser une évaluation prédictive.</p> :
-      <form onSubmit={event => { event.preventDefault(); onEvaluate(family, folds, time); }}><fieldset disabled={busy || !evaluation}>
+      <form onSubmit={event => {
+        event.preventDefault();
+        try {
+          if (family === "knn") validateKnnSettings(knn);
+          setError("");
+          onEvaluate(family, folds, time, family === "knn" ? knn : {});
+        } catch (reason) { setError(reason instanceof Error ? reason.message : "Réglages KNN invalides."); }
+      }}><fieldset disabled={busy || !evaluation}>
         <div className="advanced-grid"><label className="field">Modèle de validation<select aria-label="Modèle de validation" value={family} onChange={event => setFamily(event.target.value)}>
-          {evaluation?.family.enum?.map(name => <option key={name}>{name}</option>)}
+          {evaluation?.family.enum?.filter(name => task !== "regression" || name !== "logistic")
+            .map(name => <option key={name} value={name}>{name === "knn" ? `KNN ${task === "regression" ? "régression" : task === "classification" ? "classification" : ""}`.trim() : name}</option>)}
         </select></label><label className="field">Nombre de plis<input type="number" min={evaluation?.folds.minimum} max={evaluation?.folds.maximum} value={folds} required onChange={event => setFolds(event.target.valueAsNumber)} /></label>
            <label className="field">Type de découpage<select value={time} onChange={event => setTime(event.target.value)}><option value="">Aléatoire reproductible</option>
              {columns.filter(column => /date|time|timestamp|jour|mois|année|year/i.test(column)).map(column => <option key={column} value={column}>Temporel · {column}</option>)}</select></label></div>
+        {family === "knn" && <fieldset className="knn-configuration"><legend>Réglages KNN</legend>
+          <p className="muted">{task === "regression" ? "Le modèle estime une valeur numérique." : task === "classification" ? "Le modèle prédit une classe." : "Le type de cible détermine la classification ou la régression."} Les trois réglages s’appliquent à chaque pli.</p>
+          <KnnFields prefix="Comparaison KNN" value={knn} onChange={setKnn} />
+        </fieldset>}
         <button type="submit">Comparer par validation croisée</button>
       </fieldset></form>}
     {error && <p role="alert">{error}</p>}
     {!catalog && <button disabled={busy} onClick={() => setRetry(value => value + 1)}>Recharger les modèles disponibles</button>}
-    {result && <><p>Modèle évalué · {result.family}</p><p>Métrique {result.scoring} · {result.folds} plis</p><DataTable rows={result.results.map(row => ({
+    {result && <><p>Modèle évalué · {result.family}</p>
+      {result.family === "knn" && <p>Réglages utilisés · {usedKnn
+        ? `${usedKnn.n_neighbors} voisins · ${usedKnn.metric === "manhattan" ? "Manhattan" : "Euclidienne"} · ${usedKnn.weights === "distance" ? "selon la distance" : "uniforme"}`
+        : "indisponibles"}</p>}
+      <p>Métrique {result.scoring} · {result.folds} plis</p><DataTable rows={result.results.map(row => ({
       Échelle: row.scaler, Moyenne: row.mean, "Écart-type": row.std, "Scores par pli": row.scores.join(", "),
     }))} /></>}
   </details></section>;

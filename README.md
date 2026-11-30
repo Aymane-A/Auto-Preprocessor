@@ -1,5 +1,8 @@
 # AutoPrepa
 
+**Release version: 1.0.0.** See [release notes](RELEASE_NOTES_v1.0.0.md)
+and the [validated release candidate](release_candidate/README.md).
+
 **A local Windows application for inspecting and preparing tabular data for machine learning.**
 
 AutoPrepa is a university engineering project that provides a scikit-learn-compatible preprocessing module and a desktop application for preparing tabular datasets.
@@ -13,6 +16,10 @@ It supports supervised classification and regression, as well as unsupervised pr
 - Review and modify per-column preprocessing recommendations.
 - Configure imputation, scaling, outlier handling, categorical and text encoding, feature selection, and class-imbalance handling.
 - Compare preprocessing configurations using cross-validation, including nested evaluation options.
+- Configure Feature Engineering recipes and the custom KNN engine.
+- Reserve a protected final holdout and evaluate it once after development CV.
+- Optionally record safe evaluation summaries with local MLflow.
+- Optionally request local encoding advice from Ollama using `qwen3.5:9b`.
 - Export transformed training, testing, and full datasets, along with reports and the fitted preprocessor.
 - Run the web interface or the Tkinter desktop application locally.
 
@@ -25,9 +32,11 @@ Recommendations are statistical guidance, not a guarantee of predictive performa
 - Node.js 20.19+ or 22.12+
 - npm
 
-Python runtime dependencies are listed in `requirements.txt`.
-
-Development and testing dependencies are listed in `requirements-dev.txt`.
+Core Python dependencies are listed in `requirements.txt`. Install
+`requirements-web.txt` as well for the web API and its test dependencies.
+MLflow is optional in `requirements-mlflow.txt`. Ollama and the local
+`qwen3.5:9b` model are optional and installed separately; the application
+does not download a model.
 
 Frontend dependencies and build tools are locked in `frontend/package-lock.json`.
 
@@ -50,7 +59,12 @@ py -3.13 -m venv .venv
 
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
+python -m pip install -r requirements-web.txt
 ```
+
+For optional local tracking, run
+`python -m pip install -r requirements-mlflow.txt`. Ordinary preprocessing
+and encoding do not require MLflow or Ollama.
 
 ### 3. Install and build the frontend
 
@@ -148,17 +162,18 @@ Wrapper-based feature-selection methods are intentionally bounded and may be sig
 Run the Python test suite from the repository root:
 
 ```powershell
-python -m pip install -r requirements-dev.txt
+python -m pip install -r requirements-web.txt
 python -m pytest -q
 ```
 
-The latest local test run completed successfully:
-
-**594 passed, 72 warnings**
+The validated release candidate completed **673 passed, 2 skipped** on
+2026-11-30. See its [validation report](release_candidate/M6_RELEASE_VALIDATION.md)
+for the exact environment, commands, and excluded optional Titanic dataset.
 
 The suite includes unit tests, integration workflows, scientific validation, regression checks, and feature-selection tests.
 
-The reported result corresponds to the tested local project state. Re-run the suite against the current commit before making release or publication claims.
+The candidate's validation applies to its packaged source. Run tests again
+after any code change.
 
 ### Frontend tests and build
 
@@ -186,11 +201,12 @@ Regenerate the fixtures from the repository root:
 python data/generate_demo_fixtures.py
 ```
 
-See [`DATASET_PROVENANCE.md`](DATASET_PROVENANCE.md) for details about their generation.
+See the candidate's [dataset provenance](release_candidate/DATASET_PROVENANCE.md)
+for the approved generated fixtures shipped in the release archive.
 
 Common local dataset files are ignored by Git. Keep personal inputs under `local_datasets/` or `datasets/` rather than adding them to the demo fixture directory.
 
-The project's license status is documented separately. Check the repository's licensing information before redistributing or reusing the software.
+The software is released under the [MIT license](LICENSE).
 
 ## Troubleshooting
 

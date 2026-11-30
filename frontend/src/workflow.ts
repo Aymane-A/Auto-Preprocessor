@@ -3,6 +3,7 @@ export const stages = [
   { name: "Analyse statistique", title: "Explorez vos données.", text: "Inspectez les distributions, les valeurs manquantes et les corrélations.", short: "Analyse" },
   { name: "Recommandations", title: "Examinez les recommandations.", text: "Appuyez vos choix sur les diagnostics et les preuves statistiques du moteur.", short: "Conseils" },
   { name: "Configuration", title: "Configurez le pipeline.", text: "Inspectez les opérations et choisissez les transformations par variable.", short: "Pipeline" },
+  { name: "Feature Engineering", title: "Créez vos variables.", text: "Définissez des variables numériques et vérifiez leur aperçu sur le train.", short: "Variables" },
   { name: "Aperçu et traitement", title: "Vérifiez puis exécutez.", text: "Comparez une transformation et lancez le traitement sur votre jeu de données.", short: "Traitement" },
   { name: "Export des résultats", title: "Récupérez vos résultats.", text: "Consultez les opérations appliquées et exportez les données préparées.", short: "Export" },
 ] as const;

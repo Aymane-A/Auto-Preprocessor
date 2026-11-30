@@ -1,0 +1,15 @@
+numpy
+pandas
+scikit-learn>=1.4.2,<1.11
+packaging
+scipy
+joblib>=1.6.0
+psutil
+openpyxl
+pyarrow
+matplotlib
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.18
+xlrd>=2
+pydantic>=2

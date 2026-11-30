@@ -25,11 +25,15 @@ from app_preprocess import (
     Options, RunResult, _looks_like_classification, _with_target, analysis_recommendation_summary, build_config,
     build_preview_table, choices_to_overrides, label_action, label_step,
     preview_for_choice, read_table, run_preprocessing,
+    preview_train_frame,
     parse_step_parameters, step_parameter_visible, validate_step_choice, recommendation_help,
 )
 from auto_preprocessor import AutoPreprocessor, ColumnOverride, _override_as_choices, _unique_integer_identifier, COMMON_ORDINAL_PATTERNS
 from statistical_profile import association, adjusted_p_values, parse_dates, text_evidence
 from web_contracts import WebOptions
+from protocol_contracts import (dataset_fingerprint, partition_final_holdout, EvaluationProtocol,
+                                effective_recipe, configuration_fingerprint,
+                                attach_preprocessor_lineage, RECIPE_VERSION)
 
 MATRIX_LIMIT = 40
 CATEGORY_LIMIT = 12
@@ -38,7 +42,7 @@ DOWNLOADS = {"train": "train.csv", "test": "test.csv", "full": "full.csv", "trai
              "report_json": "report.json", "full_xlsx": "dataset_transforme.xlsx", "preprocessor": "preprocesseur.joblib"}
 
 PARAMETER_HINTS = {
-    "KNN": "Nombre de voisins de 1 à 1 000, partagé par les variables KNN (facultatif)",
+    "KNN": "Voisins (1 à 1 000), distance euclidean/manhattan et poids uniform/distance, ex. 5, manhattan, distance",
     "QUANTILE": "Nombre de quantiles de 2 à 50 000 (facultatif)",
     **{name: "Multiplicateur IQR strictement positif (facultatif)" for name in ("IQR", "MEDIAN_REPLACE", "TO_MISSING", "REPLACE_MEDIAN", "OUTLIER_TO_NAN")},
     **{name: "Seuil strictement positif (facultatif)" for name in ("ZSCORE", "Z_SCORE", "MODIFIED_Z", "MODIFIED_ZSCORE")},
@@ -107,11 +111,31 @@ def load_frame(path, limit, *, keep_nonfinite=False):
     return frame if keep_nonfinite else frame.replace([np.inf, -np.inf], np.nan)
 
 
-def upload_summary(path, limit):
+def upload_summary(path, limit, protected=False):
     """Validate the upload and return its schema and first twenty rows."""
     frame = load_frame(path, limit)
-    return json_safe({"shape": frame.shape, "columns": frame.columns, "dtypes": frame.dtypes.astype(str).to_dict(),
-                      "preview": frame.head(20).to_dict("records")})
+    return json_safe({"dataset_fingerprint": dataset_fingerprint(frame), "shape": frame.shape, "columns": frame.columns, "dtypes": frame.dtypes.astype(str).to_dict(),
+                      "preview": [] if protected else frame.head(20).to_dict("records")})
+
+
+def development_frame(path, limit, reservation=None):
+    """Resolve only stored development positions for protected exploratory work."""
+    frame = load_frame(path, limit)
+    if reservation is None:
+        return frame
+    if dataset_fingerprint(frame) != reservation["dataset_fingerprint"]:
+        raise InputError("Le fichier a changé depuis la réservation finale.")
+    positions = tuple(reservation["development_positions"])
+    test = set(reservation["final_test_positions"])
+    if not positions or len(set(positions)) != len(positions) or set(positions) & test or min(positions) < 0 or max(positions) >= len(frame):
+        raise InputError("Réservation finale invalide pour ce fichier.")
+    return frame.iloc[list(positions)].copy()
+
+
+def final_partition(path, limit, target, protocol):
+    frame = load_frame(path, limit)
+    return {**partition_final_holdout(frame, EvaluationProtocol(**protocol), target=target),
+            "dataset_fingerprint": dataset_fingerprint(frame)}
 
 
 def validate_config(path, limit, target, task):
@@ -460,15 +484,17 @@ def select_visualizations(series, target=None, task="auto", display_type="AUTO")
             "recommended_visualization": charts, "relationship_note": relation_note}
 
 
-def feature_eda(path, limit, column, target=None, task="auto", display_type="AUTO"):
+def feature_eda(path, limit, column, target=None, task="auto", display_type="AUTO", reservation=None):
     """Compute the chart series for a single input column."""
-    frame = load_frame(path, limit)
+    frame = development_frame(path, limit, reservation)
     if column not in frame:
         raise InputError("Colonne inconnue.")
     series = frame[column]
     profile = feature_stats(series)
     profile["distribution"] = histogram(series.dropna()) if profile["type"] == "numérique" else profile["top"]
     profile.update(select_visualizations(series, frame[target] if target is not None and target in frame else None, task, display_type))
+    if reservation is not None:
+        profile["scope"] = "development"
     if profile["detected_type"] == "ID_LIKE":
         for key in ("distribution", "boxplot", "iqr", "robust_z"):
             profile.pop(key, None)
@@ -542,9 +568,13 @@ def dataset_eda(frame, target, task):
             "target_relations": relations}
 
 
-def eda(path, limit, target, task):
+def eda(path, limit, target, task, reservation=None):
     """Return the complete EDA payload as strict JSON."""
-    return json_safe(dataset_eda(load_frame(path, limit), target, task))
+    result = dataset_eda(development_frame(path, limit, reservation), target, task)
+    if reservation is not None:
+        result["scope"] = "development"
+        result["sample_note"] = "Données de développement uniquement. " + result["sample_note"]
+    return json_safe(result)
 
 
 def configured_config(frame, target, options):
@@ -653,17 +683,7 @@ def recommendation(row, target):
 
 def recommendation_train_frame(frame, target, task, options):
     """Use the same deterministic training rows as execution for learned recommendations."""
-    values = WebOptions.model_validate(options or {})
-    data = frame.dropna(subset=[target]) if target is not None else frame
-    if len(data) < (10 if target is not None else 2):
-        return data
-    stratify = data[target] if target is not None and _looks_like_classification(data[target], task) else None
-    split = {"test_size": values.test_size_pct / 100, "random_state": values.random_state}
-    try:
-        train, _ = train_test_split(data, stratify=stratify, **split)
-    except ValueError:
-        train, _ = train_test_split(data, **split)
-    return train
+    return preview_train_frame(frame, target, processing_options(task, options), split_unsupervised=True)
 
 
 def cached_analysis(frame, path, target, task, options, choices, artifact=None):
@@ -693,9 +713,9 @@ def cached_analysis(frame, path, target, task, options, choices, artifact=None):
     return result, False
 
 
-def analyze(path, limit, target, task, options=None, choices=None, artifact=None):
+def analyze(path, limit, target, task, options=None, choices=None, artifact=None, reservation=None):
     """Run analysis and return one recommendation per input column."""
-    frame = load_frame(path, limit)
+    frame = development_frame(path, limit, reservation)
     result, _ = cached_analysis(frame, path, target, task, options, choices, artifact)
     if choices:
         selected_overrides(result, target, choices)
@@ -704,12 +724,21 @@ def analyze(path, limit, target, task, options=None, choices=None, artifact=None
     note += " CV de fuite : au plus 20 000 lignes (5 000 au-delà de 100 000 lignes), tirage sans remise, classe rare préservée ; mécanismes de manquants : au plus 5 000 lignes."
     imbalance = class_profile(frame[target].dropna()) if target is not None and _looks_like_classification(frame[target], task) else None
     return json_safe({"features": [recommendation(row, target) for row in result.columns], "sample_note": note,
-                      "imbalance": imbalance})
+                      "imbalance": imbalance, "scope": "development" if reservation else "legacy"})
 
 
-def selection_preview(path, limit, target, task, options=None, choices=None):
+def encoding_assistant_metadata(path, limit, target, task, options, choices, selected, reservation=None):
+    """Profile selected categorical features on development training rows only."""
+    from encoding_assistant import prepare_metadata
+    frame = development_frame(path, limit, reservation)
+    train = recommendation_train_frame(frame, target, task, options)
+    analysis = analyze_choices(train, target, processing_options(task, options), choices or {})
+    return prepare_metadata(analysis, train, target, options, selected)
+
+
+def selection_preview(path, limit, target, task, options=None, choices=None, reservation=None):
     """Estimate selected output names by fitting on the proposed training split only."""
-    frame = load_frame(path, limit)
+    frame = development_frame(path, limit, reservation)
     choices = choices or {}
     opts = processing_options(task, options)
     analysis = analyze_choices(recommendation_train_frame(frame, target, task, options), target, opts, choices)
@@ -744,6 +773,9 @@ def selection_preview(path, limit, target, task, options=None, choices=None):
                for output in encoded_names
                if output == normalized_name or output.startswith(normalized_name + "_")}
     origins.update({name: name for name in passthrough})
+    if prep.feature_engineer_ is not None:
+        origins.update({op["output"]: ", ".join(op["inputs"])
+                        for op in prep.feature_engineer_.recipe_["operations"]})
     warnings = list(getattr(prep, "warnings_", []))
     if opts.engine_options.get("selection_method") in {"rfe", "rfecv", "forward", "backward"}:
         if details and details.get("cv_preprocessing") == "fold_isolated":
@@ -759,6 +791,11 @@ def selection_preview(path, limit, target, task, options=None, choices=None):
                       "target_included": bool(target), "expected_rows": len(exported),
                       "method": opts.engine_options.get("selection_method", "auto"),
                        "warnings": warnings, "details": details, "feature_sources": origins,
+                      "feature_engineering": {
+                          "recipe": effective_recipe(prep.config),
+                          "generated": list(prep.feature_engineer_.generated_features_) if prep.feature_engineer_ else [],
+                          "output_schema": list(prep.feature_engineer_.output_features_) if prep.feature_engineer_ else [],
+                          "sample": prep.feature_engineering_sample_.to_dict("records") if prep.feature_engineer_ else []},
                       "note": "Aperçu estimé sur le train du découpage demandé ; l'exécution finale réajustera le pipeline."})
 
 
@@ -806,11 +843,13 @@ def selected_overrides(result, target, choices):
             raise InputError("Transformation incompatible avec la colonne sélectionnée.")
         step, separator, action = choice.partition(":")
         selected[column] = {step: action} if separator else choice
-    neighbour_counts = {value[1]["n_neighbors"] for choice in selected.values() if isinstance(choice, dict)
-                        for value in [choice.get("missing")] if isinstance(value, tuple) and value[0] == "KNN"
-                        and isinstance(value[1], dict) and "n_neighbors" in value[1]}
-    if len(neighbour_counts) > 1:
-        raise InputError("Le nombre de voisins doit être identique pour les variables partageant l’imputation KNN.")
+    knn_settings = {tuple((value[1] or {}).get(key, default) for key, default in
+                          (("n_neighbors", 5), ("metric", "euclidean"), ("weights", "uniform")))
+                    for column, choice in selected.items() if isinstance(choice, dict)
+                    and str(rows[column].get("type", "")).startswith("NUMERIC")
+                    for value in [choice.get("missing")] if isinstance(value, tuple) and value[0] == "KNN"}
+    if len(knn_settings) > 1:
+        raise InputError("Les variables KNN doivent partager voisins, distance et pondération.")
     for column, row in rows.items():
         choice = choices.get(column, "recommended")
         if (row.get("fuite_suspectee") or row.get("action") == "DROP") and (choice == "recommended" or choice == {}):
@@ -818,9 +857,9 @@ def selected_overrides(result, target, choices):
     return choices_to_overrides(result, selected), selected
 
 
-def preview(path, limit, target, task, column, choice, options=None, artifact=None):
+def preview(path, limit, target, task, column, choice, options=None, artifact=None, reservation=None):
     """Render chart data and the desktop comparison table for a proposed choice."""
-    frame = load_frame(path, limit)
+    frame = development_frame(path, limit, reservation)
     if column not in frame or column == target:
         raise InputError("Choisissez une colonne explicative existante.")
     series = frame[column]
@@ -834,11 +873,15 @@ def preview(path, limit, target, task, column, choice, options=None, artifact=No
                           "samples": [{"row": index, "original": value, "values": {column: value}}
                                       for index, value in series.head(12).items()]})
     result, _ = cached_analysis(frame, path, target, task, options, {column: choice}, artifact)
+    raw_options = options
     options = processing_options(task, options)
     _, selected = selected_overrides(result, target, {column: choice})
     config = build_config(options)
     config.clean_column_names = False
-    comparison = preview_for_choice(frame, result, column, selected, config, target, task)
+    # Fit on the same deterministic training rows as execution. Preserve source
+    # order so the sample rows refer to the earliest visible source positions.
+    preview_train = recommendation_train_frame(frame, target, task, raw_options).sort_index()
+    comparison = preview_for_choice(preview_train, result, column, selected, config, target, task)
     data = comparison["data"]
     if "after_scaled" in data:
         before = histogram(data["before"])
@@ -911,7 +954,9 @@ def trained_parameters(prep, column):
                 parameters["custom_encoding"][key] = {"cardinality": len(value), "first_20": dict(list(value.items())[:20])}
     for method, (imputer, columns, _, _) in prep.multivariate_imputers_.items():
         if column in columns:
-            parameters["multivariate_imputation"] = {"method": method, "n_neighbors": getattr(imputer, "n_neighbors", None), "max_iter": getattr(imputer, "max_iter", None)}
+            parameters["multivariate_imputation"] = {"method": method, "n_neighbors": getattr(imputer, "n_neighbors", None),
+                "metric": getattr(imputer, "metric", None), "weights": getattr(imputer, "weights", None),
+                "max_iter": getattr(imputer, "max_iter", None)}
     if prep.datetime_extractor_ is not None and column in prep.date_cols_:
         parameters["date_reference"] = prep.datetime_extractor_.reference_dates_.get(column)
     if column in prep.column_override_params_:
@@ -1089,6 +1134,7 @@ def execute(path, limit, target, task, options, choices, output, dataset_name, a
     if imbalance_method != "none" and (target is None or not _looks_like_classification(raw_frame[target], task)):
         raise InputError("La gestion du déséquilibre exige une cible de classification.")
     frame = raw_frame.replace([np.inf, -np.inf], np.nan)
+    source_fingerprint = dataset_fingerprint(frame)
     opts = processing_options(task, options)
     timings["load"] = time.perf_counter() - started
     analysis_started = time.perf_counter()
@@ -1147,6 +1193,12 @@ def execute(path, limit, target, task, options, choices, output, dataset_name, a
     train, raw_outputs, renamed = export_frame(
         raw_frame, result.X_train, passthrough, result.y_train, target, result.y_train_original)
     test, _, _ = export_frame(raw_frame, result.X_test, passthrough, result.y_test, target, result.y_test_original)
+    source_train_positions = [int(i) for i in train.index]
+    source_test_positions = [int(i) for i in test.index]
+    if (len(set(source_train_positions)) != len(source_train_positions)
+            or len(set(source_test_positions)) != len(source_test_positions)
+            or set(source_train_positions) & set(source_test_positions)):
+        raise RuntimeError("Source row identities overlap across export train/test.")
     imbalance = None
     resampled_marker = None
     if target is not None and _looks_like_classification(frame[target], task):
@@ -1196,6 +1248,19 @@ def execute(path, limit, target, task, options, choices, output, dataset_name, a
     if not train.columns.equals(test.columns):
         raise RuntimeError("Schémas train/test incompatibles.")
     core = result.prep.report()
+    if result.prep.is_fitted_:
+        attach_preprocessor_lineage(result.prep, source_fingerprint=source_fingerprint,
+                                    training_positions=tuple(int(i) for i in result.X_train.index),
+                                    fit_scope="train")
+    recipe = effective_recipe(result.prep.config)
+    config_fingerprint = configuration_fingerprint(recipe, protocol={
+        "export_test_size_pct": opts.test_size_pct,
+        "imbalance_method": imbalance_method,
+        "imbalance_ratio": imbalance_options.imbalance_ratio,
+        "imbalance_neighbors": imbalance_options.imbalance_neighbors,
+        "column_choices": {name: value for name, value in choices.items()
+                           if value != "recommended" and value != {}},
+    })
     detail = core.pop("colonnes_detaillees").to_dict("records")
     fitted = {row["Colonne"]: row for row in detail}
     eda_result = dataset_eda(frame, target, task)
@@ -1274,6 +1339,18 @@ def execute(path, limit, target, task, options, choices, output, dataset_name, a
                "Avertissements par sortie": {name: warning for feature in features for name, warning in feature["output_warnings"].items()},
                "Types exportés": train.dtypes.astype(str).to_dict()}
     report = json_safe({"summary": summary, "features": features, "core": {**core, "colonnes_detaillees": detail},
+                        "contract": {"recipe_schema_version": RECIPE_VERSION,
+                                     "dataset_fingerprint": source_fingerprint,
+                                     "configuration_fingerprint": config_fingerprint,
+                                     "recipe": recipe,
+                                     "row_provenance": {
+                                         "source_train_count": len(source_train_positions),
+                                         "source_test_count": len(source_test_positions),
+                                         "synthetic_train_count": int(resampled_marker.sum()) if resampled_marker is not None else 0,
+                                         "source_overlap_count": 0,
+                                         "source_train_positions_sha256": hashlib.sha256(json.dumps(source_train_positions).encode()).hexdigest(),
+                                         "source_test_positions_sha256": hashlib.sha256(json.dumps(source_test_positions).encode()).hexdigest(),
+                                     }},
                         "correlations": {name: eda_result[name] for name in ("pearson", "cramers_v")}})
     timings["export_preparation"] = time.perf_counter() - export_started
     csv_started = time.perf_counter()
@@ -1303,24 +1380,42 @@ def execute(path, limit, target, task, options, choices, output, dataset_name, a
     timings["total"] = time.perf_counter() - started
     report["summary"]["Durées réelles (secondes)"] = json_safe(timings)
     (output / "report.json").write_text(json.dumps(report, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-    return json_safe({"input_shape": frame.shape, "train_shape": train.shape, "test_shape": test.shape,
+    return json_safe({"dataset_fingerprint": source_fingerprint,
+                      "configuration_fingerprint": config_fingerprint,
+                      "recipe_schema_version": RECIPE_VERSION,
+                      "input_shape": frame.shape, "train_shape": train.shape, "test_shape": test.shape,
                       "imbalance": imbalance,
                       "full_shape": summary["Dimensions complètes"], "output_columns": train.columns,
                       "warnings": warnings, "timings": timings,
                       "downloads": [kind for kind, filename in DOWNLOADS.items() if (output / filename).is_file()]})
 
 
-def evaluate(path, limit, target, task, options, family, folds, time_column, candidates):
+def evaluate(path, limit, target, task, options, family, folds, time_column, candidates, model_params=None, reservation=None):
     """Reuse the fold-safe comparison module within the existing worker limits."""
     from model_evaluation import compare_preprocessing
     if target is None:
         raise InputError("La validation prédictive nécessite une cible.")
     frame = load_frame(path, limit)
+    source_fingerprint = dataset_fingerprint(frame)
+    if reservation is not None:
+        if reservation.get("dataset_fingerprint", source_fingerprint) != source_fingerprint:
+            raise InputError("Le fichier a changé depuis la réservation finale.")
+        frame = frame.iloc[list(reservation["development_positions"])].copy()
     if time_column is not None and time_column not in frame:
         raise InputError("Colonne temporelle inconnue.")
     try:
-        return json_safe(compare_preprocessing(frame, target, family, config=configured_config(frame, target, processing_options(task, options)),
-                                              task=task, cv=folds, time_column=time_column, candidates=tuple(candidates)))
+        config = configured_config(frame, target, processing_options(task, options))
+        result = compare_preprocessing(frame, target, family, config=config,
+                                       task=task, cv=folds, time_column=time_column, candidates=tuple(candidates),
+                                       model_params=model_params)
+        result["contract"] = {"dataset_fingerprint": source_fingerprint,
+            "configuration_fingerprint": configuration_fingerprint(effective_recipe(config),
+                protocol={"kind": "exploratory_cv", "reservation": reservation["protocol_fingerprint"] if reservation else None,
+                          "folds": folds, "time_column": time_column,
+                          "candidates": list(candidates)},
+                model={"family": family, **({"params": result["model_params"]} if family == "knn" else {})}),
+            "protocol_version": 1}
+        return json_safe(result)
     except ImportError as exc:
         raise InputError("La bibliothèque du modèle choisi n’est pas installée sur ce serveur.") from exc
     except ValueError as exc:
@@ -1329,12 +1424,19 @@ def evaluate(path, limit, target, task, options, family, folds, time_column, can
 
 def evaluate_nested(path, limit, target, task, options, family, outer_folds,
                     inner_folds, time_column, group_column, selection_counts,
-                    scalers, model_params):
+                    scalers, model_params, time_gap_rows=0, reservation=None):
     """Evaluate raw data with an independent outer CV inside the worker limits."""
     from model_evaluation import nested_cross_validate
     if target is None:
         raise InputError("La validation imbriquée nécessite une cible.")
     frame = load_frame(path, limit)
+    source_fingerprint = dataset_fingerprint(frame)
+    original_positions = None
+    if reservation is not None:
+        if reservation.get("dataset_fingerprint", source_fingerprint) != source_fingerprint:
+            raise InputError("Le fichier a changé depuis la réservation finale.")
+        original_positions = np.asarray(reservation["development_positions"], dtype=int)
+        frame = frame.iloc[original_positions].copy().reset_index(drop=True)
     if group_column is not None and group_column not in frame:
         raise InputError("Colonne de groupe inconnue.")
     if group_column == target or time_column == target:
@@ -1348,15 +1450,166 @@ def evaluate_nested(path, limit, target, task, options, family, outer_folds,
                    **({"scaler_type": scale} if scale is not None else {})}
                   for count in counts for scale in scales]
     try:
+        imbalance = WebOptions.model_validate(options or {})
+        if imbalance.imbalance_method == "class_weight":
+            raise InputError("class_weight n'est pas pris en charge par la validation imbriquée.")
+        resampling = ({"method": imbalance.imbalance_method, "ratio": imbalance.imbalance_ratio,
+                       "neighbors": imbalance.imbalance_neighbors, "seed": imbalance.random_state}
+                      if imbalance.imbalance_method != "none" else None)
         result = nested_cross_validate(features, target, family, config=config,
                                        task=task, outer_cv=outer_folds, inner_cv=inner_folds,
                                        candidates=candidates, model_params=model_params,
-                                       time_column=time_column, groups=groups)
+                                       time_column=time_column, groups=groups, time_gap_rows=time_gap_rows,
+                                       resampling=resampling,
+                                       source_fingerprint=source_fingerprint,
+                                       original_positions=original_positions)
         result.pop("fitted_outer_pipelines")
+        result["contract"] = {"dataset_fingerprint": source_fingerprint,
+            "configuration_fingerprint": configuration_fingerprint(effective_recipe(config),
+                protocol={"kind": "nested_cv", "reservation": reservation["protocol_fingerprint"] if reservation else None,
+                          "outer_folds": outer_folds,
+                          "inner_folds": inner_folds, "time_column": time_column,
+                          "group_column": group_column, "time_gap_rows": time_gap_rows,
+                          "resampling": resampling, "candidates": candidates},
+                model={"family": family, "parameters": model_params}),
+            "protocol_version": 1}
         return json_safe(result)
     except ImportError as exc:
         raise InputError("La bibliothèque du modèle choisi n’est pas installée sur ce serveur.") from exc
     except ValueError as exc:
+        raise InputError(str(exc)) from exc
+
+
+def evaluate_final(path, limit, target, task, options, family, outer_folds, inner_folds,
+                   time_column, group_column, selection_counts, scalers, model_params,
+                   protocol, time_gap_rows=0, stored_reservation=None):
+    """Choose on development CV, then fit once and score the reserved final rows."""
+    from dataclasses import replace
+    from nested_cv import nested_cross_validate, _pipeline, _metrics, _require_safe_wrapper
+    if target is None or task not in {"classification", "regression"}:
+        raise InputError("L'évaluation finale exige une cible et une tâche explicite.")
+    if ((protocol.get("split", "row") == "group") != (group_column is not None)
+            or (protocol.get("split", "row") == "time") != (time_column is not None)
+            or group_column != protocol.get("group_column")
+            or time_column != protocol.get("time_column")
+            or time_gap_rows != protocol.get("time_gap_rows", 0)):
+        raise InputError("Les paramètres CV doivent correspondre à la réservation finale.")
+    frame = load_frame(path, limit)
+    source_fingerprint = dataset_fingerprint(frame)
+    recomputed = partition_final_holdout(frame, EvaluationProtocol(**protocol), target=target)
+    if stored_reservation is not None:
+        if (stored_reservation.get("dataset_fingerprint", source_fingerprint) != source_fingerprint
+                or stored_reservation["protocol_fingerprint"] != recomputed["protocol_fingerprint"]
+                or tuple(stored_reservation["development_positions"]) != tuple(recomputed["development_positions"])
+                or tuple(stored_reservation["final_test_positions"]) != tuple(recomputed["final_test_positions"])):
+            raise InputError("La réservation enregistrée ne correspond plus aux lignes source.")
+    reservation = stored_reservation or recomputed
+    development_positions = np.asarray(reservation["development_positions"], dtype=int)
+    test_positions = np.asarray(reservation["final_test_positions"], dtype=int)
+    if len(development_positions) < 20 or len(development_positions) > 5000 or len(test_positions) < 1:
+        raise InputError("La validation exige 20 à 5 000 lignes de développement et un test non vide.")
+    if not set(development_positions).isdisjoint(test_positions):
+        raise RuntimeError("Chevauchement entre développement et test final.")
+    development = frame.iloc[development_positions].copy().reset_index(drop=True)
+    final_test = frame.iloc[test_positions].copy().reset_index(drop=True)
+    if group_column:
+        if group_column not in development or group_column == target:
+            raise InputError("Colonne de groupe invalide.")
+        if not set(development[group_column]).isdisjoint(final_test[group_column]):
+            raise InputError("Groupes partagés entre développement et test final.")
+        groups = development[group_column].to_numpy()
+        development = development.drop(columns=group_column)
+        final_test = final_test.drop(columns=group_column)
+    else:
+        groups = None
+    if time_column:
+        if time_column not in development or time_column == target:
+            raise InputError("Colonne temporelle invalide.")
+        train_times = pd.to_datetime(development[time_column], utc=True, errors="coerce", format="mixed")
+        test_times = pd.to_datetime(final_test[time_column], utc=True, errors="coerce", format="mixed")
+        if train_times.isna().any() or test_times.isna().any() or train_times.max() >= test_times.min():
+            raise InputError("L'ordre temporel du test final est invalide.")
+    opts = WebOptions.model_validate(options or {})
+    if opts.imbalance_method == "class_weight":
+        raise InputError("class_weight n'est pas pris en charge par l'évaluation finale.")
+    resampling = ({"method": opts.imbalance_method, "ratio": opts.imbalance_ratio,
+                   "neighbors": opts.imbalance_neighbors, "seed": opts.random_state}
+                  if opts.imbalance_method != "none" else None)
+    config = configured_config(development, target, processing_options(task, options))
+    counts, scales = selection_counts or [None], scalers or [None]
+    candidates = [{**({"selection_count": count} if count is not None else {}),
+                   **({"scaler_type": scale} if scale is not None else {})}
+                  for count in counts for scale in scales]
+    try:
+        cv = nested_cross_validate(development, target, family, config=config, task=task,
+            outer_cv=outer_folds, inner_cv=inner_folds, candidates=candidates,
+            model_params=model_params, time_column=time_column, groups=groups,
+            time_gap_rows=time_gap_rows, source_fingerprint=source_fingerprint,
+            original_positions=development_positions, resampling=resampling)
+        # Select using inner-search scores only. Outer validation metrics are held out
+        # from this decision, and no final-test value is consulted before fitting.
+        search = {}
+        for fold in cv["outer_folds"]:
+            for candidate in fold["inner_search"]:
+                key = json.dumps([candidate["preprocessing"], candidate["model"]], sort_keys=True)
+                search.setdefault(key, []).append(candidate["mean"])
+        chosen_key = max(search, key=lambda key: (float(np.mean(search[key])), -list(search).index(key)))
+        selected_overrides, selected_model = json.loads(chosen_key)
+        chosen_config = replace(config, **selected_overrides, preserve_rows=True, transform_target=False)
+        pipeline = _pipeline(chosen_config, family, task == "classification", selected_model, resampling)
+        excluded = [target] + ([time_column] if time_column else [])
+        X_development, X_test = development.drop(columns=excluded), final_test.drop(columns=excluded)
+        y_development, y_test = development[target].to_numpy(), final_test[target].to_numpy()
+        pipeline.fit(X_development, y_development)
+        attach_preprocessor_lineage(pipeline.steps[0][1], source_fingerprint=source_fingerprint,
+            training_positions=tuple(int(i) for i in development_positions), fit_scope="final_development")
+        _require_safe_wrapper(pipeline)
+        prediction = np.asarray(pipeline.predict(X_test))
+        classes = np.unique(y_development) if task == "classification" else None
+        scores = None
+        if classes is not None and len(classes) == 2:
+            model = pipeline.steps[-1][1]
+            scoring_model = getattr(model, "model_", model)
+            if hasattr(scoring_model, "predict_proba"):
+                scores = pipeline.predict_proba(X_test)[:, list(model.classes_).index(classes[1])]
+            elif hasattr(scoring_model, "decision_function"):
+                scores = pipeline.decision_function(X_test)
+        metrics = _metrics(y_test, prediction, scores, classes, task == "classification")
+        fitted_model = pipeline.steps[-1][1]
+        effective_model = getattr(fitted_model, "model_", fitted_model)
+        effective_params = ({key: getattr(effective_model, key) for key in ("n_neighbors", "metric", "weights")}
+                            if family == "knn" else dict(selected_model))
+        fingerprint = configuration_fingerprint(effective_recipe(chosen_config),
+            protocol={"kind": "final_evaluation", "target": target, "task": task,
+                      "holdout": reservation["protocol_fingerprint"],
+                      "outer_folds": outer_folds, "inner_folds": inner_folds,
+                      "time_gap_rows": time_gap_rows, "resampling": resampling,
+                      "candidates": candidates},
+            model={"family": family, "selected": selected_model})
+        result = {"status": "completed", "protocol": "final_holdout_evaluation",
+                  "dataset_fingerprint": source_fingerprint,
+                  "protocol_fingerprint": reservation["protocol_fingerprint"],
+                  "configuration_fingerprint": fingerprint,
+                  "target": target, "task": task, "family": family,
+                  "selected_config": {"preprocessing": selected_overrides, "model": selected_model},
+                  "effective_model_params": effective_params,
+                  "development_row_count": len(development_positions),
+                  "final_test_row_count": len(test_positions),
+                  "development_positions": development_positions.tolist(),
+                  "final_test_positions": test_positions.tolist(),
+                  "split": reservation["split"], "seed": reservation["seed"],
+                  "cv_structure": {"outer_folds": outer_folds, "inner_folds": inner_folds,
+                                   "time_gap_rows": time_gap_rows},
+                  "development_cv_metrics": cv["global_metrics"],
+                  "final_test_metrics": metrics,
+                  "final_test_class_profile": class_profile(y_test) if task == "classification" else None,
+                  "predictions": prediction.tolist(), "targets": y_test.tolist(),
+                  "prediction_scores": None if scores is None else np.asarray(scores).tolist(),
+                  "selected_features": list(pipeline.steps[0][1].final_feature_names_),
+                  "resampling": getattr(pipeline.steps[-1][1], "resampling_", None),
+                  "warnings": ["Le test final ne doit pas servir à modifier la configuration après ce calcul."]}
+        return json_safe(result)
+    except (ValueError, TypeError) as exc:
         raise InputError(str(exc)) from exc
 
 

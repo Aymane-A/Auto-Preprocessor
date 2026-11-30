@@ -196,6 +196,19 @@ class Options:
     engine_options: Dict[str, Any] = field(default_factory=dict)
 
 
+def desktop_evaluation_options(opts: Options, family: str) -> dict:
+    """Translate desktop controls to the shared web evaluation contract."""
+    from web_contracts import WebOptions
+    payload = WebOptions().model_dump()
+    for key in payload:
+        if hasattr(opts, key) and key != "test_size_pct":
+            payload[key] = getattr(opts, key)
+        elif key in opts.engine_options:
+            payload[key] = opts.engine_options[key]
+    payload["model_family"] = family
+    return WebOptions.model_validate(payload).model_dump()
+
+
 def build_config(opts: Options) -> PreprocessConfig:
     """Construit un PreprocessConfig en ignorant les options inconnues de la version du module."""
     wanted = {
@@ -219,6 +232,23 @@ def build_config(opts: Options) -> PreprocessConfig:
     wanted.update({key: value for key, value in getattr(opts, "engine_options", {}).items()
                    if key in valid and key not in {"column_overrides", "verbose", "preserve_rows", "max_dense_bytes"}})
     return PreprocessConfig(**{k: v for k, v in wanted.items() if k in valid})
+
+
+def preview_train_frame(frame: pd.DataFrame, target: Optional[str], opts: Options,
+                        *, split_unsupervised: bool = False) -> pd.DataFrame:
+    """Use execution's deterministic train rows for learned diagnostics and previews."""
+    data = frame.dropna(subset=[target]) if target is not None else frame
+    if (target is None and not split_unsupervised) or opts.test_size_pct <= 0:
+        return data
+    if len(data) < (10 if target is not None else 2):
+        return data
+    stratify = data[target] if target is not None and _looks_like_classification(data[target], opts.task) else None
+    split = {"test_size": opts.test_size_pct / 100, "random_state": opts.random_state}
+    try:
+        train, _ = train_test_split(data, stratify=stratify, **split)
+    except ValueError:
+        train, _ = train_test_split(data, **split)
+    return train
 
 
 def build_analysis_table(result: AnalysisResult, choices: Optional[Dict[str, str]] = None) -> pd.DataFrame:
@@ -473,6 +503,7 @@ def _build_analysis_detail_core(result: AnalysisResult, column: Optional[str],
         measure, threshold = str(detail.get("measure", "")), str(detail.get("threshold", ""))
         detail_rows.append({"etape": "type", "etape_label": "Garder / Supprimer",
                             "recommandation": recommended, "recommandation_label": _display_action_for_step("type", recommended, True),
+                            "confiance": detail.get("confidence", row.get("confiance", "")),
                             "preuve": detail.get("evidence") or format_step_evidence(measure, threshold),
                              "explication": detail.get("explanation", ""),
                              "explication_affichee": detail.get("explanation", ""),
@@ -664,10 +695,18 @@ def parse_step_parameters(step: str, action: str, raw_value: str, column_type: s
     if step == "text":
         action = {"TFIDF_NGRAM": "TFIDF_NGRAMS", "COUNT": "COUNT_VECTORIZER", "HASH": "HASH_TEXT"}.get(action, action)
     if step == "missing" and action == "KNN" and value:
-        number = int(value)
+        parts = [part.strip().lower() for part in value.split(",")]
+        if len(parts) > 3 or any(not part for part in parts):
+            raise ValueError("KNN attend voisins[, euclidean|manhattan[, uniform|distance]].")
+        number = int(parts[0])
         if not 1 <= number <= 1000:
             raise ValueError("Le nombre de voisins doit être compris entre 1 et 1 000.")
-        return {"n_neighbors": number}
+        if len(parts) > 1 and parts[1] not in {"euclidean", "manhattan"}:
+            raise ValueError("La distance KNN doit être euclidean ou manhattan.")
+        if len(parts) > 2 and parts[2] not in {"uniform", "distance"}:
+            raise ValueError("Les poids KNN doivent être uniform ou distance.")
+        return {"n_neighbors": number, **({"metric": parts[1]} if len(parts) > 1 else {}),
+                **({"weights": parts[2]} if len(parts) > 2 else {})}
     if step == "distribution" and action == "QUANTILE" and value:
         number = int(value)
         if not 2 <= number <= 50000:
@@ -1034,12 +1073,12 @@ def run_preprocessing(df: pd.DataFrame, target: Optional[str], opts: Options, *,
     notes: List[str] = []
     config = build_config(opts)
     prep = AutoPreprocessor(config=config, task=opts.task)
-    prep.analysis_result_ = (analysis_result if analysis_result is not None else
-                             AutoPreprocessor(config=config, task=opts.task).analyze(df, target=target or None))
     n_rows_in, n_cols_in = df.shape
 
     # Cas non supervisé : pas de cible
     if not target:
+        prep.analysis_result_ = (analysis_result if analysis_result is not None else
+                                 AutoPreprocessor(config=config, task=opts.task).analyze(df))
         X = prep.fit_transform(df)
         notes.append("Mode sans cible : aucun découpage train/test, encodages non supervisés.")
         return RunResult(prep, None, X, None, notes=notes, n_rows_in=n_rows_in, n_cols_in=n_cols_in)
@@ -1069,6 +1108,8 @@ def run_preprocessing(df: pd.DataFrame, target: Optional[str], opts: Options, *,
             notes.append("Découpage non stratifié (une classe est trop rare pour être stratifiée).")
 
     split_elapsed = time.perf_counter() - split_started
+    prep.analysis_result_ = (analysis_result if analysis_result is not None else
+                             AutoPreprocessor(config=config, task=opts.task).analyze(train_df, target=target))
     X_train, y_train = prep.fit_transform_xy(train_df, target=target)
     y_train_original = None
     if prep.target_stats_.get("transformed", False):
@@ -1242,14 +1283,25 @@ class App:
         self.result: Optional[RunResult] = None
         self.analysis: Optional[AnalysisResult] = None
         self.choices: Dict[str, str] = {}
+        self.fe_operations: List[Dict[str, Any]] = []
         self.checked_columns = set()
         self.prep: Optional[AutoPreprocessor] = None   # préprocesseur actif (ajusté ou chargé)
         self._queue: "queue.Queue[tuple]" = queue.Queue()
+        self._final_queue: "queue.Queue[tuple]" = queue.Queue()
+        self._desktop_final_running = False
+        self._desktop_final_evaluated = False
+        self._desktop_final_tracking = None
+        self._protected_mode = False
+        self._desktop_reservation = None
+        self._desktop_protocol = None
         self._setting_target_suggestion = False
         self.target_suggested = False
 
         self._build_variables()
         self._build_layout()
+        for variable in (self.v_target, self.v_task, self.v_final_split, self.v_final_column,
+                         self.v_final_fraction, self.v_final_gap, self.v_final_seed):
+            variable.trace_add("write", self._invalidate_desktop_reservation)
 
     # ------------------------------------------------------------------ variables
     def _build_variables(self) -> None:
@@ -1269,6 +1321,14 @@ class App:
         self.v_drop_leaky = tk.BooleanVar(value=False)
         self.v_discrete_cat = tk.BooleanVar(value=False)
         self.v_model_family = tk.StringVar(value="Statistique seule")
+        self.v_protected = tk.BooleanVar(value=False)
+        self.v_final_split = tk.StringVar(value="row")
+        self.v_final_column = tk.StringVar(value="")
+        self.v_final_fraction = tk.StringVar(value="10")
+        self.v_final_gap = tk.StringVar(value="0")
+        self.v_final_seed = tk.StringVar(value="42")
+        self._step_param_drafts: Dict[tuple[str, str, str], str] = {}
+        self._step_active_actions: Dict[tuple[str, str], str] = {}
         self.v_sparse_output = tk.BooleanVar(value=False)
         self.v_status = tk.StringVar(value="Ouvrez un fichier pour commencer.")
         self.v_show_all_steps = tk.BooleanVar(value=False)
@@ -1281,6 +1341,8 @@ class App:
         top = ttk.Frame(self.root, padding=8)
         top.pack(fill="x")
         ttk.Button(top, text="Ouvrir un fichier (CSV, Excel, JSON...)", command=self._open_file).pack(side="left")
+        ttk.Checkbutton(top, text="Étude protégée (masquer les lignes jusqu'à la réservation)",
+                        variable=self.v_protected).pack(side="left", padx=8)
         ttk.Label(top, textvariable=self.v_file).pack(side="left", padx=10)
 
         self.notebook = ttk.Notebook(self.root)
@@ -1330,6 +1392,7 @@ class App:
         ttk = self.ttk
         bar = ttk.Frame(self.tab_analysis, padding=6); bar.pack(fill="x")
         ttk.Button(bar, text="Analyser le dataset", command=self._start_analysis).pack(side="left")
+        ttk.Button(bar, text="Assistant encodage local", command=self._open_encoding_assistant).pack(side="left", padx=4)
         ttk.Button(bar, text="Tout accepter", command=self._accept_all).pack(side="left", padx=4)
         ttk.Button(bar, text="Tout réinitialiser", command=self._reset_all).pack(side="left", padx=4)
         ttk.Button(bar, text="Importer choix JSON", command=self._import_analysis_choices).pack(side="left", padx=4)
@@ -1389,6 +1452,90 @@ class App:
         ttk.Button(edit, text="Réinitialiser la colonne", command=self._reset_analysis_selection).pack(side="left")
         ttk.Button(edit, text="Aperçu avant / après", command=self._show_preview).pack(side="left", padx=5)
         ttk.Button(edit, text="Profil et comparaison", command=self._show_analysis_comparison).pack(side="left", padx=5)
+
+    def _open_encoding_assistant(self) -> None:
+        """Review one local Ollama proposal without blocking Tk's event loop."""
+        if self.analysis is None or self.df is None:
+            self.messagebox.showinfo("Analyse requise", "Analysez d'abord le dataset."); return
+        selected = self.tree_analysis.selection()
+        if not selected:
+            self.messagebox.showinfo("Variable requise", "Sélectionnez une variable catégorielle."); return
+        column = self.tree_analysis.set(selected[0], "colonne")
+        target = self.v_target.get(); target = None if target == NO_TARGET_LABEL else target
+        options = self._read_options()
+        frame = (self.df.iloc[list(self._desktop_reservation["development_positions"])].copy(deep=True)
+                 if self._protected_mode else self.df.copy(deep=True))
+        train = preview_train_frame(frame, target, options)
+        from encoding_assistant import prepare_metadata, recommend
+        try:
+            metadata = prepare_metadata(self.analysis, train, target,
+                                        {**vars(options), **options.engine_options}, [column])
+        except ValueError as exc:
+            self.messagebox.showerror("Variable non éligible", str(exc)); return
+        win = self.tk.Toplevel(self.root)
+        win.title("Assistant d'encodage local")
+        win.geometry("700x520")
+        status = self.tk.StringVar(value="Analyse locale en cours avec qwen3.5:9b…")
+        self.ttk.Label(win, textvariable=status, wraplength=670).pack(fill="x", padx=12, pady=8)
+        detail = self.tk.Text(win, wrap="word", height=13)
+        detail.pack(fill="both", expand=True, padx=12)
+        method_var = self.tk.StringVar(value="")
+        combo = self.ttk.Combobox(win, textvariable=method_var, state="disabled", width=28)
+        combo.pack(pady=5)
+        approved = self.tk.BooleanVar(value=False)
+        self.ttk.Checkbutton(win, text="J'ai examiné les risques et j'approuve ce choix.", variable=approved).pack()
+        apply_button = self.ttk.Button(win, text="Ajouter au pipeline", state="disabled")
+        apply_button.pack(pady=6)
+        reject_button = self.ttk.Button(win, text="Rejeter ce conseil", state="disabled")
+        reject_button.pack(pady=2)
+        output = queue.Queue(maxsize=1)
+        def worker():
+            output.put(recommend(metadata, options.task))
+        threading.Thread(target=worker, daemon=True).start()
+        def poll():
+            if not win.winfo_exists():
+                return
+            try: result = output.get_nowait()
+            except queue.Empty:
+                win.after(150, poll); return
+            if result["status"] not in {"success", "partial_success"}:
+                status.set(result.get("message", result["status"])); return
+            item = result["recommendations"][0]
+            evidence = item["evidence"]
+            status.set(f"Conseil local pour {column} · confiance {item['confidence']}")
+            detail.insert("1.0", (f"Méthode : {item['method'] or 'examen humain requis'}\n"
+                f"Train : {evidence['rows']} lignes, {evidence['cardinality']} modalités, "
+                f"ratio {evidence['cardinality_ratio']}, manquants {evidence['missing_pct']} %, "
+                f"modalités rares {evidence['rare_category_pct']} %.\n"
+                f"Effectifs principaux (sans valeurs brutes) : {', '.join(map(str, evidence['frequency_counts']))}.\n"
+                f"Avantage : {item['advantages']}\nLimite : {item['limitations']}\nRisque : {item['risks']}\n"
+                f"Cible requise : {item['requires_target']} ; validation hors pli : {item['requires_cross_validation']}."))
+            detail.configure(state="disabled")
+            if item["method"]:
+                methods = [item["method"], *item["alternatives"]]
+                combo.configure(values=methods, state="readonly")
+                method_var.set(methods[0])
+                apply_button.configure(state="normal", command=lambda: apply(item, methods))
+            reject_button.configure(state="normal", command=reject)
+        def reject():
+            approved.set(False)
+            status.set("Conseil rejeté. Aucun choix du pipeline n'a été modifié.")
+            apply_button.configure(state="disabled")
+            reject_button.configure(state="disabled")
+        def apply(item, methods):
+            if not approved.get() or method_var.get() not in methods:
+                self.messagebox.showwarning("Accord requis", "Examinez les risques et approuvez le choix."); return
+            try:
+                validate_step_choice(self.analysis, column, "encoding", method_var.get())
+                order = (options.engine_options.get("ordinal_orders") or {}).get(column, [])
+                parameters = ", ".join(order) if method_var.get() == "ORDINAL" else ""
+                self._apply_step_value(column, "encoding", method_var.get(), parameters)
+            except ValueError as exc:
+                self.messagebox.showerror("Choix invalide", str(exc)); return
+            status.set("Choix configuré. L'exécution du pipeline confirmera la transformation.")
+            apply_button.configure(state="disabled")
+            reject_button.configure(state="disabled")
+        win.after(150, poll)
 
     def _show_analysis_comparison(self) -> None:
         selected = self.tree_analysis.selection()
@@ -1480,7 +1627,8 @@ class App:
                 rec_text = f"✎ modifié — recommandation : {rec_text}"
             self.ttk.Label(self.detail_rows_frame, text=item["etape_label"], wraplength=widths[0] - 8, padding=4).grid(
                 row=index, column=0, sticky="nw")
-            self.ttk.Label(self.detail_rows_frame, text=f"{rec_text}\nConfiance {item['confiance']}", wraplength=widths[1] - 8, padding=4).grid(
+            confidence = item.get("confiance", "")
+            self.ttk.Label(self.detail_rows_frame, text=f"{rec_text}\nConfiance {confidence}" if confidence else rec_text, wraplength=widths[1] - 8, padding=4).grid(
                 row=index, column=1, sticky="nw")
             self.ttk.Label(self.detail_rows_frame, text=item["preuve"], wraplength=widths[2] - 8,
                            justify="left", padding=4).grid(row=index, column=2, sticky="nw")
@@ -1491,6 +1639,7 @@ class App:
             saved_value = saved.get(step, item["recommandation"]) if isinstance(saved, dict) else item["recommandation"]
             saved_action = saved_value[0] if isinstance(saved_value, (tuple, list)) and len(saved_value) == 2 else str(saved_value)
             saved_params = saved_value[1] if isinstance(saved_value, (tuple, list)) and len(saved_value) == 2 else None
+            self._step_active_actions[(column, step)] = saved_action
             choice_frame = self.ttk.Frame(self.detail_rows_frame, padding=2)
             choice_frame.grid(row=index, column=4, sticky="nsew")
             variable = self.tk.StringVar(value=item["choix_label"])
@@ -1504,12 +1653,13 @@ class App:
                 param_entry.grid(row=1, column=0, sticky="w", padx=3)
             else:
                 param_entry.grid_remove()
-            help_label = self.ttk.Label(choice_frame, text=item["aide_choix"], wraplength=widths[4] - 20,
+            help_label = self.ttk.Label(choice_frame, text=self._step_help(step, saved_action, source_row, item["aide_choix"]), wraplength=widths[4] - 20,
                                         justify="left", foreground="#555")
             help_label.grid(row=2, column=0, columnspan=2, sticky="w", pady=2)
             combo.bind("<<ComboboxSelected>>", lambda _ev, c=column, st=step, v=variable, p=param_var,
-                       e=param_entry, r=source_row, allowed=detail_step["choices"]:
-                       self._step_choice_selected(c, st, v, p, e, r, allowed))
+                       e=param_entry, r=source_row, allowed=detail_step["choices"], h=help_label,
+                       fallback=item["aide_choix"]:
+                       self._step_choice_selected(c, st, v, p, e, r, allowed, h, fallback))
             param_entry.bind("<FocusOut>", lambda _ev, c=column, st=step, v=variable, p=param_var,
                              t=source_row["type"], allowed=detail_step["choices"]:
                              self._apply_step_value(c, st, self._choice_code(v.get(), allowed, st), p.get(), t))
@@ -1524,12 +1674,29 @@ class App:
                 return action
         raise ValueError(f"Choix d'action inconnu : {label}")
 
+    @staticmethod
+    def _step_help(step: str, action: str, row: Dict[str, Any], fallback: str) -> str:
+        if step == "missing" and action == "KNN":
+            constraint = ("Les variables numériques utilisant KNN partagent les mêmes réglages."
+                          if str(row["type"]).startswith("NUMERIC") else
+                          "Une autre variable numérique est nécessaire ; les réglages catégoriels sont indépendants.")
+            return f"Voisins, distance, poids (ex. 5, manhattan, distance). {constraint}"
+        return fallback
+
     def _step_choice_selected(self, column: str, step: str, variable, param_var, param_entry,
-                              row: Dict[str, Any], allowed: List[str]) -> None:
+                              row: Dict[str, Any], allowed: List[str], help_label=None, fallback: str = "") -> None:
         try:
             action = self._choice_code(variable.get(), allowed, step)
-            default = self._format_step_parameter(step, action, None, row)
+            key = (column, step)
+            previous = self._step_active_actions.get(key)
+            if previous:
+                self._step_param_drafts[(column, step, previous)] = param_var.get()
+            default = self._step_param_drafts.get((column, step, action),
+                                                  self._format_step_parameter(step, action, None, row))
+            self._step_active_actions[key] = action
             param_var.set(default)
+            if help_label is not None:
+                help_label.configure(text=self._step_help(step, action, row, fallback))
             if step_parameter_visible(step, action):
                 param_entry.grid()
                 param_entry.configure(state="normal")
@@ -1633,6 +1800,9 @@ class App:
 
     @staticmethod
     def _format_step_parameter(step: str, action: str, params: Any, row: Dict[str, Any]) -> str:
+        if step == "missing" and action == "KNN":
+            p = params if isinstance(params, dict) else {}
+            return f"{p.get('n_neighbors', 5)}, {p.get('metric', 'euclidean')}, {p.get('weights', 'uniform')}"
         if step == "clean_missing_tokens" and action == "SELECTED_TO_NAN":
             values = params.get("values", []) if isinstance(params, dict) else []
             return ", ".join(map(str, values)) or "?, N/A, null"
@@ -1713,12 +1883,15 @@ class App:
 
     def _accept_all(self) -> None:
         if self.analysis:
+            self._step_param_drafts.clear(); self._step_active_actions.clear()
             self.choices = {r["colonne"]: {step: info["action"] for step, info in r.get("steps", {}).items()}
                             for r in self.analysis.columns if not r.get("est_cible")}
             self._refresh_analysis_tree()
 
     def _reset_all(self) -> None:
-        self.choices.clear(); self.checked_columns.clear(); self._refresh_analysis_tree()
+        self.choices.clear(); self.checked_columns.clear()
+        self._step_param_drafts.clear(); self._step_active_actions.clear()
+        self._refresh_analysis_tree()
 
     def _reset_analysis_selection(self) -> None:
         if self.analysis:
@@ -1761,7 +1934,7 @@ class App:
         try:
             self._set_status(f"Aperçu de {column}...")
             self.root.update_idletasks()
-            preview = preview_for_choice(self.df, self.analysis, column, self.choices,
+            preview = preview_for_choice(preview_train_frame(self.df, target, options), self.analysis, column, self.choices,
                                          build_config(options), target=target, task=options.task)
         except Exception as exc:
             self.messagebox.showerror("Aperçu impossible", str(exc)); return
@@ -1825,8 +1998,12 @@ class App:
         if self.df is None:
             self.messagebox.showinfo("Aucun fichier", "Ouvrez d'abord un fichier."); return
         target = self.v_target.get(); target = None if target == NO_TARGET_LABEL else target
-        df = self.df.copy(deep=True)
+        if self._protected_mode and not self._reserve_desktop():
+            return
+        df = (self.df.iloc[list(self._desktop_reservation["development_positions"])].copy(deep=True)
+              if self._protected_mode else self.df.copy(deep=True))
         options = self._read_options()
+        df = preview_train_frame(df, target, options)
         config = build_config(options)
         self.progress.start(12); self._set_status("Analyse en cours...")
         def work():
@@ -1937,7 +2114,9 @@ class App:
                 self.v_target_hint.set("Cible suggérée automatiquement")
             else:
                 self.v_target_hint.set("Cible choisie manuellement")
-            self.v_analysis_warning.set("Analyse descriptive du fichier entier. Pour choisir une configuration à évaluer, "
+            self.v_analysis_warning.set("Étude protégée : analyse sur le développement réservé uniquement."
+                                        if self._protected_mode else
+                                        "Analyse descriptive du fichier entier. Pour choisir une configuration à évaluer, "
                                         "analysez uniquement les données d’entraînement.")
 
     def _on_target_changed(self) -> None:
@@ -1961,11 +2140,27 @@ class App:
             row=2, column=1, sticky="w", padx=6, pady=3)
         ttk.Label(box, text="Le préprocesseur est ajusté sur le train seulement (aucune fuite vers le test).",
                   foreground="#555").grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        ttk.Label(box, text="Famille de modèles").grid(row=4, column=0, sticky="w")
+        ttk.Label(box, text="Famille de modèles (contexte)").grid(row=4, column=0, sticky="w")
         ttk.Combobox(box, textvariable=self.v_model_family, state="readonly", width=23,
                      values=list(MODEL_FAMILIES)).grid(row=4, column=1, sticky="w", padx=6, pady=3)
+        ttk.Label(box, text="Oriente les recommandations ; aucun modèle n'est entraîné ici.",
+                  foreground="#555").grid(row=5, column=0, columnspan=2, sticky="w")
         ttk.Checkbutton(box, text="Sortie creuse pour texte et catégories",
-                        variable=self.v_sparse_output).grid(row=5, column=0, columnspan=2, sticky="w")
+                        variable=self.v_sparse_output).grid(row=6, column=0, columnspan=2, sticky="w")
+        ttk.Label(box, text="Réservation protégée : découpage").grid(row=7, column=0, sticky="w")
+        ttk.Combobox(box, textvariable=self.v_final_split, state="readonly", width=16,
+                     values=["row", "group", "time"]).grid(row=7, column=1, sticky="w", padx=6)
+        for row, (label, variable, width) in enumerate((
+            ("Colonne groupe/date", self.v_final_column, 24),
+            ("Test final (%)", self.v_final_fraction, 7),
+            ("Gap temporel (lignes)", self.v_final_gap, 7),
+            ("Graine du découpage", self.v_final_seed, 10)), start=8):
+            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w")
+            widget = (ttk.Combobox(box, textvariable=variable, state="readonly", width=width)
+                      if row == 8 else ttk.Entry(box, textvariable=variable, width=width))
+            widget.grid(row=row, column=1, sticky="w", padx=6)
+            if row == 8:
+                self.cb_final_column = widget
 
         opt = ttk.LabelFrame(self.tab_params, text="Nettoyage et transformations", padding=8)
         opt.grid(row=0, column=1, sticky="nsew", padx=6, pady=6)
@@ -1996,7 +2191,82 @@ class App:
             ttk.Checkbutton(opt, text=text, variable=var).grid(row=j, column=0, columnspan=2, sticky="w", pady=2)
 
         self.btn_run = ttk.Button(self.tab_params, text="▶  Lancer le prétraitement", command=self._start_run)
-        self.btn_run.grid(row=1, column=0, columnspan=2, pady=14)
+        self.btn_run.grid(row=2, column=0, columnspan=2, pady=14)
+        ttk.Button(self.tab_params, text="Configurer le Feature Engineering",
+                   command=self._edit_feature_engineering).grid(row=1, column=0, columnspan=2, pady=8)
+        ttk.Button(self.tab_params, text="Évaluation finale indépendante (10 % par défaut)",
+                   command=self._start_final_evaluation).grid(row=3, column=0, columnspan=2, pady=8)
+        ttk.Button(self.tab_params, text="Réserver le test avant l'analyse (mode protégé)",
+                   command=self._reserve_desktop).grid(row=4, column=0, columnspan=2, pady=8)
+
+    def _edit_feature_engineering(self) -> None:
+        """Edit the shared FE recipe; the backend validates and fits it on train."""
+        if self.df is None:
+            self.messagebox.showinfo("Feature Engineering", "Ouvrez d'abord un fichier.")
+            return
+        from feature_engineering import validate_fe_config
+        ttk, tk = self.ttk, self.tk
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Feature Engineering")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        candidates = [str(c) for c in self.df if str(c) != self.v_target.get()]
+        kind = tk.StringVar(value="numeric_bin")
+        first = tk.StringVar(value=candidates[0] if candidates else "")
+        second = tk.StringVar(value=candidates[1] if len(candidates) > 1 else "")
+        output = tk.StringVar()
+        strategy = tk.StringVar(value="quantile")
+        parameter = tk.StringVar(value="4")
+        draft = list(self.fe_operations)
+        fields = ttk.Frame(dialog, padding=10); fields.pack(fill="x")
+        for row, (label, variable, values) in enumerate((
+            ("Opération", kind, ["numeric_bin", "arithmetic", "interaction"]),
+            ("Colonne 1", first, candidates), ("Colonne 2", second, candidates))):
+            ttk.Label(fields, text=label).grid(row=row, column=0, sticky="w")
+            ttk.Combobox(fields, textvariable=variable, values=values, state="readonly").grid(row=row, column=1, sticky="ew")
+        ttk.Label(fields, text="Nom de sortie").grid(row=3, column=0, sticky="w")
+        ttk.Entry(fields, textvariable=output).grid(row=3, column=1, sticky="ew")
+        ttk.Label(fields, text="Paramètre : classes (2–32), bornes fixes (1,2) ou add/subtract/multiply/divide").grid(row=4, column=0, sticky="w")
+        ttk.Entry(fields, textvariable=parameter).grid(row=4, column=1, sticky="ew")
+        ttk.Label(fields, text="Binning").grid(row=5, column=0, sticky="w")
+        ttk.Combobox(fields, textvariable=strategy, values=["quantile", "uniform", "fixed"],
+                     state="readonly").grid(row=5, column=1, sticky="ew")
+        entries = tk.Listbox(dialog, width=78, height=8); entries.pack(fill="both", expand=True, padx=10)
+        def refresh():
+            entries.delete(0, "end")
+            for item in draft:
+                entries.insert("end", f"{item['output']} · {item['kind']} · {', '.join(item['inputs'])}")
+        def add():
+            name, mode = output.get().strip(), kind.get()
+            try:
+                if mode == "numeric_bin" and strategy.get() == "fixed":
+                    bin_params = {"strategy": "fixed", "edges": [float(x.strip()) for x in parameter.get().split(",")]}
+                else:
+                    bin_params = {"strategy": strategy.get(), "bins": int(parameter.get())} if mode == "numeric_bin" else {}
+            except ValueError:
+                self.messagebox.showerror("Paramètre invalide", "Indiquez un nombre de classes ou des bornes numériques séparées par des virgules.", parent=dialog)
+                return
+            params = (bin_params if mode == "numeric_bin"
+                      else {"operator": "multiply"} if mode == "interaction"
+                      else {"operator": parameter.get().strip(), "zero": "zero"})
+            item = {"id": name, "kind": mode, "inputs": [first.get()] if mode == "numeric_bin" else [first.get(), second.get()],
+                    "output": name, "params": params}
+            try:
+                validate_fe_config({"version": 1, "operations": draft + [item]})
+            except (ValueError, TypeError) as exc:
+                self.messagebox.showerror("Recette invalide", str(exc), parent=dialog); return
+            draft.append(item); output.set(""); refresh()
+        def remove():
+            if entries.curselection():
+                draft.pop(entries.curselection()[0]); refresh()
+        def save():
+            self.fe_operations = draft
+            dialog.destroy()
+        buttons = ttk.Frame(dialog, padding=10); buttons.pack(fill="x")
+        ttk.Button(buttons, text="Ajouter", command=add).pack(side="left")
+        ttk.Button(buttons, text="Retirer", command=remove).pack(side="left", padx=6)
+        ttk.Button(buttons, text="Enregistrer", command=save).pack(side="right")
+        refresh()
 
     def _build_tab_report(self) -> None:
         ttk, tk = self.ttk, self.tk
@@ -2046,7 +2316,7 @@ class App:
             except (ValueError, self.tk.TclError):
                 return default
 
-        return Options(
+        result = Options(
             task=self.v_task.get(),
             model_family=MODEL_FAMILIES[self.v_model_family.get()],
             sparse_output=self.v_sparse_output.get(),
@@ -2062,6 +2332,241 @@ class App:
             drop_leaky_columns=bool(self.v_drop_leaky.get()),
             encode_discrete_as_categorical=bool(self.v_discrete_cat.get()),
         )
+        result.engine_options["feature_engineering"] = {"version": 1, "operations": list(self.fe_operations)}
+        return result
+
+    def _invalidate_desktop_reservation(self, *_args) -> None:
+        if self._desktop_reservation is None and self.analysis is None:
+            return
+        self._desktop_reservation = None
+        self._desktop_protocol = None
+        self.analysis = None
+        self.choices.clear()
+        if hasattr(self, "tree_analysis"):
+            self.tree_analysis.delete(*self.tree_analysis.get_children())
+        self._set_status("Cible ou protocole modifié : réservation et analyse invalidées.")
+
+    def _reserve_desktop(self) -> bool:
+        """Reserve source positions with the shared worker before protected analysis."""
+        if not self._protected_mode:
+            self.messagebox.showinfo("Réservation", "Réimportez le fichier avec « Étude protégée » activé.")
+            return False
+        if self.path is None or self.df is None:
+            self.messagebox.showinfo("Réservation", "Ouvrez d'abord un fichier.")
+            return False
+        if self._desktop_final_evaluated:
+            self.messagebox.showerror("Réservation", "Le test final a déjà été évalué. Réimportez le fichier.")
+            return False
+        if self._desktop_reservation is not None:
+            return True
+        target, task = self.v_target.get(), self.v_task.get()
+        if target == NO_TARGET_LABEL or task not in {"classification", "regression"}:
+            self.messagebox.showerror("Réservation", "Choisissez une cible et une tâche explicite dans Paramètres.")
+            return False
+        try:
+            from protocol_contracts import EvaluationProtocol, dataset_fingerprint
+            from web_processing import final_partition, validate_config
+            split = self.v_final_split.get()
+            column = self.v_final_column.get() if split in {"group", "time"} else None
+            fraction, gap, seed = int(self.v_final_fraction.get()), int(self.v_final_gap.get()), int(self.v_final_seed.get())
+            if not 1 <= fraction < 50 or not 0 <= gap <= 1000 or not 0 <= seed <= 2**32-1:
+                raise ValueError("Test final : 1 à 49 % ; gap : 0 à 1 000 ; graine valide requise.")
+            protocol = {"mode": "final_holdout", "split": split, "seed": seed,
+                "stratify": split == "row" and task == "classification", "holdout_fraction": fraction / 100,
+                "group_column": column if split == "group" else None,
+                "time_column": column if split == "time" else None,
+                "time_gap_rows": gap if split == "time" else 0}
+            EvaluationProtocol(**protocol)
+            validate_config(self.path, MAX_TABLE_BYTES, target, task)
+            reservation = final_partition(self.path, MAX_TABLE_BYTES, target, protocol)
+            loaded = self.df.copy(deep=True).reset_index(drop=True)
+            loaded.columns = loaded.columns.map(str)
+            loaded = loaded.replace([np.inf, -np.inf], np.nan)
+            if dataset_fingerprint(loaded) != reservation["dataset_fingerprint"]:
+                raise ValueError("Le fichier source a changé depuis son import. Réimportez-le avant la réservation.")
+        except (ValueError, TypeError) as exc:
+            self.messagebox.showerror("Réservation impossible", str(exc))
+            return False
+        self._desktop_protocol = protocol
+        self._desktop_reservation = reservation
+        self._fill_tree(self.tree_data, self.df.iloc[list(reservation["development_positions"])])
+        self.lbl_info.configure(text=f"Développement : {len(reservation['development_positions'])} lignes | "
+                                f"test final protégé : {len(reservation['final_test_positions'])} lignes")
+        self._set_status(f"Test final réservé : {len(reservation['development_positions'])} lignes de développement, "
+                         f"{len(reservation['final_test_positions'])} lignes de test protégées.")
+        return True
+
+    def _evaluation_signature(self) -> tuple:
+        return (self.path, self.v_target.get(), self.v_task.get(),
+                json.dumps(dataclasses.asdict(self._read_options()), sort_keys=True, default=str),
+                self._desktop_reservation["protocol_fingerprint"] if self._desktop_reservation else None)
+
+    def _start_final_evaluation(self) -> None:
+        """Use the same final-holdout worker as the web API, with explicit roles."""
+        if self.path is None or self.df is None:
+            self.messagebox.showinfo("Évaluation finale", "Ouvrez d'abord un fichier.")
+            return
+        if self._desktop_final_running or self._desktop_final_evaluated:
+            self.messagebox.showinfo("Évaluation finale", "Le calcul est en cours ou le test final a déjà été évalué. Rechargez le fichier pour une nouvelle étude.")
+            return
+        if self.v_target.get() == NO_TARGET_LABEL or self.v_task.get() not in {"classification", "regression"}:
+            self.messagebox.showerror("Évaluation finale", "Choisissez une cible et une tâche explicite.")
+            return
+        if self._protected_mode and self._desktop_reservation is None:
+            self.messagebox.showerror("Évaluation finale", "Réservez le test dans Paramètres avant l'analyse et le calcul final.")
+            return
+        tk, ttk = self.tk, self.ttk
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Réserver et évaluer le test final")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        box = ttk.Frame(dialog, padding=12)
+        box.pack(fill="both", expand=True)
+        task = self.v_task.get()
+        preferred = self.v_model_family.get()
+        if preferred == "Statistique seule" or (task == "regression" and preferred == "Régression logistique"):
+            preferred = "Régression logistique" if task == "classification" else "Modèle linéaire"
+        family_var = tk.StringVar(value=preferred)
+        active_protocol = self._desktop_protocol if self._protected_mode else None
+        split_var = tk.StringVar(value=active_protocol["split"] if active_protocol else "row")
+        column_var = tk.StringVar(value=(active_protocol["group_column"] or active_protocol["time_column"]) if active_protocol else "")
+        fraction_var = tk.StringVar(value=str(int(active_protocol["holdout_fraction"] * 100)) if active_protocol else "10")
+        tracking_var = tk.BooleanVar(value=False)
+        experiment_var = tk.StringVar(value="AutoPrépa")
+        gap_var = tk.StringVar(value=str(active_protocol["time_gap_rows"]) if active_protocol else "0")
+        columns = [str(name) for name in self.df if str(name) != self.v_target.get()]
+        ttk.Label(box, text="Le test est réservé avant la recherche. CV, sélection et ajustement utilisent le développement seulement.",
+                  wraplength=560).grid(row=0, column=0, columnspan=2, sticky="w", pady=4)
+        for row, (label, widget) in enumerate([
+            ("Modèle final", ttk.Combobox(box, textvariable=family_var, state="readonly", width=27,
+                values=[name for name in MODEL_FAMILIES if MODEL_FAMILIES[name] is not None
+                        and (task != "regression" or name != "Régression logistique")])),
+            ("Découpage", ttk.Combobox(box, textvariable=split_var, state="disabled" if active_protocol else "readonly", width=27,
+                values=["row", "group", "time"])),
+            ("Colonne groupe/date", ttk.Combobox(box, textvariable=column_var, state="disabled" if active_protocol else "readonly", width=27,
+                values=[""] + columns)),
+            ("Test final (%)", ttk.Spinbox(box, textvariable=fraction_var, from_=1, to=49, width=8,
+                                         state="disabled" if active_protocol else "normal")),
+            ("Gap temporel (lignes)", ttk.Spinbox(box, textvariable=gap_var, from_=0, to=1000, width=8,
+                                         state="disabled" if active_protocol else "normal")),
+        ], start=1):
+            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", pady=3)
+            widget.grid(row=row, column=1, sticky="w", pady=3)
+        ttk.Label(box, text="Recherche : 2 plis externes × 2 plis internes, configuration courante. Le résultat final est calculé une fois.",
+                  wraplength=560).grid(row=6, column=0, columnspan=2, sticky="w", pady=6)
+        ttk.Checkbutton(box, text="Enregistrer les métriques dans MLflow (facultatif)", variable=tracking_var).grid(
+            row=7, column=0, columnspan=2, sticky="w", pady=3)
+        ttk.Label(box, text="Expérience MLflow").grid(row=8, column=0, sticky="w", pady=3)
+        ttk.Entry(box, textvariable=experiment_var, width=29).grid(row=8, column=1, sticky="w", pady=3)
+
+        def launch() -> None:
+            try:
+                family = MODEL_FAMILIES[family_var.get()]
+                split = split_var.get()
+                column = column_var.get() if split in {"group", "time"} else None
+                if family is None or (column is None and split != "row"):
+                    raise ValueError("Choisissez un modèle et une colonne pour le découpage groupé ou temporel.")
+                fraction = int(fraction_var.get())
+                gap = int(gap_var.get()) if split == "time" else 0
+                if not 1 <= fraction < 50 or not 0 <= gap <= 1000:
+                    raise ValueError("Test final : 1 à 49 % ; gap : 0 à 1 000 lignes.")
+                opts = desktop_evaluation_options(self._read_options(), family)
+                protocol = active_protocol or {"mode": "final_holdout", "split": split,
+                    "seed": opts["random_state"], "stratify": split == "row" and task == "classification",
+                    "holdout_fraction": fraction / 100,
+                    "group_column": column if split == "group" else None,
+                    "time_column": column if split == "time" else None, "time_gap_rows": gap}
+                from protocol_contracts import EvaluationProtocol
+                EvaluationProtocol(**protocol)
+                signature = self._evaluation_signature()
+                tracking_config = {"enabled": bool(tracking_var.get()), "experiment_name": experiment_var.get()}
+            except (ValueError, KeyError) as exc:
+                self.messagebox.showerror("Évaluation finale", str(exc))
+                return
+            dialog.destroy()
+            self._desktop_final_running = True
+            self._set_status("Évaluation finale en cours : test réservé, métriques indisponibles.")
+            path, target = self.path, self.v_target.get()
+
+            def work() -> None:
+                try:
+                    from web_processing import evaluate_final
+                    result = run_isolated(evaluate_final, path, MAX_TABLE_BYTES, target, task,
+                        opts, family, 2, 2, protocol["time_column"], protocol["group_column"],
+                        [], [], [{}], protocol, protocol["time_gap_rows"], self._desktop_reservation if self._protected_mode else None)
+                    self._final_queue.put(("ok", result, signature, tracking_config, opts))
+                except Exception as exc:  # noqa: BLE001 - show worker error in the UI
+                    self._final_queue.put(("err", str(exc), signature, None, None))
+
+            threading.Thread(target=work, daemon=True).start()
+            self.root.after(150, self._poll_final_evaluation)
+
+        ttk.Button(box, text="Réserver puis calculer", command=launch).grid(row=9, column=0, columnspan=2, pady=8)
+
+    def _poll_final_evaluation(self) -> None:
+        try:
+            kind, payload, signature, tracking_config, tracking_options = self._final_queue.get_nowait()
+        except queue.Empty:
+            self.root.after(150, self._poll_final_evaluation)
+            return
+        self._desktop_final_running = False
+        if signature != self._evaluation_signature():
+            self._set_status("Évaluation finale invalidée : fichier ou paramètres modifiés pendant le calcul.")
+            return
+        if kind == "err":
+            self._set_status("Test final non évalué.")
+            self.messagebox.showerror("Évaluation finale", payload)
+            return
+        if self._protected_mode and (self._desktop_reservation is None
+                                     or payload.get("protocol_fingerprint") != self._desktop_reservation["protocol_fingerprint"]
+                                     or payload.get("dataset_fingerprint") != self._desktop_reservation["dataset_fingerprint"]):
+            self._set_status("Résultat final rejeté : réservation incompatible.")
+            self.messagebox.showerror("Évaluation finale", "Les empreintes du dataset ou du protocole ne correspondent plus à la réservation.")
+            return
+        self._desktop_final_evaluated = True
+        self._desktop_final_result = payload
+        self._set_status("Test final évalué sur les prédictions réelles du worker Python.")
+        window = self.tk.Toplevel(self.root)
+        window.title("Résultat du test final · exécution figée")
+        text = self.tk.Text(window, width=92, height=24, wrap="word")
+        text.pack(fill="both", expand=True, padx=10, pady=10)
+        report = {key: payload[key] for key in ("status", "dataset_fingerprint", "protocol_fingerprint",
+            "configuration_fingerprint", "target", "task", "family", "selected_config", "effective_model_params",
+            "development_row_count", "final_test_row_count", "split", "seed", "cv_structure",
+            "development_cv_metrics", "final_test_metrics", "final_test_class_profile", "warnings")}
+        text.insert("1.0", json.dumps(report, ensure_ascii=False, indent=2))
+        text.configure(state="disabled")
+        tracking_label = self.ttk.Label(window, text="Suivi MLflow : désactivé." if not tracking_config["enabled"] else "Suivi MLflow en cours…")
+        tracking_label.pack(pady=3)
+        if tracking_config["enabled"]:
+            from experiment_tracking import track_completed
+
+            request = {"options": tracking_options, "family": payload["family"], "task": payload["task"]}
+            tracking_queue: "queue.Queue[dict]" = queue.Queue()
+            def log_result() -> None:
+                tracking_queue.put(track_completed("final_holdout", payload, request, tracking_config))
+            threading.Thread(target=log_result, daemon=True).start()
+            def poll_tracking() -> None:
+                try:
+                    outcome = tracking_queue.get_nowait()
+                except queue.Empty:
+                    self.root.after(150, poll_tracking)
+                    return
+                self._desktop_final_tracking = outcome
+                if tracking_label.winfo_exists():
+                    run_detail = f" (run {outcome['run_id']})" if outcome.get("run_id") else ""
+                    tracking_label.configure(text=f"Suivi MLflow : {outcome['message']}{run_detail}")
+            self.root.after(150, poll_tracking)
+        def save_result() -> None:
+            destination = self.filedialog.asksaveasfilename(title="Enregistrer le résultat final",
+                defaultextension=".json", filetypes=[("JSON", "*.json")])
+            if destination:
+                try:
+                    with open(destination, "w", encoding="utf-8") as handle:
+                        json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
+                except OSError as exc:
+                    self.messagebox.showerror("Enregistrement impossible", str(exc))
+        self.ttk.Button(window, text="Enregistrer le résultat JSON", command=save_result).pack(pady=6)
 
     # ------------------------------------------------------------------ actions
     def _open_file(self) -> None:
@@ -2079,8 +2584,16 @@ class App:
             self.messagebox.showerror("Lecture impossible", str(exc))
             return
         self.df, self.path, self.result = df, path, None
+        self._protected_mode = bool(self.v_protected.get())
+        self._desktop_reservation = None
+        self._desktop_protocol = None
+        self._desktop_final_evaluated = False
+        self._desktop_final_result = None
+        self._desktop_final_tracking = None
+        self.fe_operations = []
         self.analysis = None
         self.choices.clear()
+        self._step_param_drafts.clear(); self._step_active_actions.clear()
         self.checked_columns.clear()
         for item in self.tree_analysis.get_children(""):
             self.tree_analysis.delete(item)
@@ -2091,23 +2604,32 @@ class App:
         target_values = [NO_TARGET_LABEL] + [str(c) for c in df.columns]
         self.cb_target["values"] = target_values
         self.cb_analysis_target["values"] = target_values
-        suggested = suggest_target_column(df)
+        self.cb_final_column["values"] = [""] + [str(c) for c in df.columns]
+        suggested = None if self._protected_mode else suggest_target_column(df)
         self._setting_target_suggestion = True
         self.v_target.set(suggested if suggested is not None else NO_TARGET_LABEL)
         self._setting_target_suggestion = False
         self.target_suggested = suggested is not None
         self._update_analysis_target_warning()
         self.v_task.set("auto")  # évite de garder « regression » d'un fichier précédent
-        n_missing = int(df.isna().sum().sum())
-        self.lbl_info.configure(
-            text=f"{len(df)} lignes x {df.shape[1]} colonnes | {n_missing} valeurs manquantes | "
-                 f"aperçu : {min(len(df), self.PREVIEW_ROWS)} premières lignes")
-        self._fill_tree(self.tree_data, df)
-        self._set_status(f"Fichier chargé. Cible suggérée automatiquement : {suggested}." if suggested
-                         else "Fichier chargé. Aucune cible suggérée; choisissez-la dans Analyse ou Paramètres.")
+        if self._protected_mode:
+            self.lbl_info.configure(text=f"{len(df)} lignes x {df.shape[1]} colonnes | aperçu masqué jusqu'à la réservation")
+            self._fill_tree(self.tree_data, df.iloc[:0])
+            self._set_status("Fichier chargé en mode protégé. Choisissez cible, tâche et découpage, puis réservez le test.")
+        else:
+            n_missing = int(df.isna().sum().sum())
+            self.lbl_info.configure(
+                text=f"{len(df)} lignes x {df.shape[1]} colonnes | {n_missing} valeurs manquantes | "
+                     f"aperçu : {min(len(df), self.PREVIEW_ROWS)} premières lignes")
+            self._fill_tree(self.tree_data, df)
+            self._set_status(f"Fichier chargé. Cible suggérée automatiquement : {suggested}." if suggested
+                             else "Fichier chargé. Aucune cible suggérée; choisissez-la dans Analyse ou Paramètres.")
         self.notebook.select(self.tab_analysis)
 
     def _start_run(self) -> None:
+        if self._protected_mode:
+            self.messagebox.showinfo("Export distinct", "Le découpage d'export 20 % reste disponible en mode standard. Le mode protégé réserve le test final pour l'évaluation.")
+            return
         if self.df is None:
             self.messagebox.showinfo("Aucun fichier", "Ouvrez d'abord un fichier.")
             return
@@ -2135,6 +2657,9 @@ class App:
         dialog.wait_window()
 
     def _launch_run(self) -> None:
+        if self._protected_mode:
+            self.messagebox.showinfo("Export distinct", "Réimportez en mode standard pour le prétraitement et l'export 20 %.")
+            return
         if self.df is None:
             self.messagebox.showinfo("Aucun fichier", "Ouvrez d'abord un fichier.")
             return

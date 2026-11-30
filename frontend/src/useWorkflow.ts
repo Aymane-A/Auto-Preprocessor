@@ -1,7 +1,7 @@
 /** Shared lifecycle for backend requests, selections and the six workflow stages. */
 import { useRef, useState } from "react";
-import { api, ApiError, downloadFile, featureEdaPath, resolvedChoice, uploadTable } from "./api";
-import type { Choice, Choices, Options, EvaluationResult, Eda, Feature, Preview, Recommendation, Result, TransformationReport, Upload } from "./api";
+import { api, ApiError, buildEvaluationRequest, downloadFile, featureEdaPath, resolvedChoice, requireDatasetMatch, uploadTable } from "./api";
+import type { Choice, Choices, Options, EvaluationResult, Eda, Feature, Preview, Recommendation, Result, TransformationReport, Upload, FinalPartition, FinalPartitionRequest } from "./api";
 import type { Configuration } from "./panels";
 import type { SceneNode } from "./ScientificScene";
 import { stages } from "./workflow";
@@ -13,6 +13,8 @@ export function useWorkflow() {
   const [dataset, setDataset] = useState<Upload | null>(null);
   const [config, setConfig] = useState(initialConfig);
   const [configured, setConfigured] = useState(false);
+  const [reservation, setReservation] = useState<FinalPartition | null>(null);
+  const [finalProtocol, setFinalProtocol] = useState<FinalPartitionRequest | null>(null);
   const [eda, setEda] = useState<Eda | null>(null);
   const [feature, setFeature] = useState<Feature | null>(null);
   const [featureError, setFeatureError] = useState("");
@@ -39,6 +41,7 @@ export function useWorkflow() {
   function resetResults() {
     context.current++;
     setEda(null); setFeature(null); setFeatureError(""); setRecommendations(null); setAnalysisNote(""); setChoices({});
+    setReservation(null); setFinalProtocol(null);
     setSelected(null); setPreview(null); setResult(null); setReport(null); setPipelineReviewed(false); setEvaluation(null); setAfterEda(null);
   }
 
@@ -75,15 +78,15 @@ export function useWorkflow() {
   async function loadAnalysis() {
     if (!dataset) return;
     if (!recommendations) {
-      const data = await api<{ features: Recommendation[]; sample_note?: string }>("/analyze", { session_id: dataset.session_id, options: { ...options, test_size_pct: testSize }, choices });
+      const data = await api<{ features: Recommendation[]; sample_note?: string }>("/analyze", { session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint, options: { ...options, test_size_pct: testSize }, choices });
       setRecommendations(data.features); setAnalysisNote(data.sample_note ?? "");
     }
   }
 
   async function navigate(index: number) {
-    if (lock.current || index < 0 || index > 5) return;
+    if (lock.current || index < 0 || index > 6) return;
     if (index > 0 && !configured) return;
-    if (index === 5 && !result) return;
+    if (index === 6 && !result) return;
     setStep(index);
     if (index === 1 && !eda && dataset) {
       await perform("Calcul des statistiques et des distributions…", async () => {
@@ -93,12 +96,12 @@ export function useWorkflow() {
         if (first) setFeature(await loadFeature(dataset.session_id, first.column, choices));
       }, index);
     }
-    if (index >= 2 && index <= 4 && !recommendations) {
+    if (index >= 2 && index <= 5 && !recommendations) {
       await perform("Analyse des recommandations statistiques…", loadAnalysis, index);
     }
   }
 
-  async function importFile(file: File, nextConfig = initialConfig) {
+  async function importFile(file: File, nextConfig = initialConfig, protectedMode = false) {
     const suffix = file.name.split(".").pop()?.toLowerCase();
     if (!suffix || !["csv","tsv","txt","xlsx","xls","json","parquet"].includes(suffix)) {
       setError("Format non pris en charge. Choisissez un fichier CSV, Excel, JSON ou Parquet.");
@@ -108,7 +111,9 @@ export function useWorkflow() {
     await perform("Import et validation du fichier…", async () => {
       setUploadProgress(0);
       try {
-        const uploaded = await uploadTable(file, setUploadProgress);
+        const uploaded = await uploadTable(file, setUploadProgress, protectedMode);
+        if (!!uploaded.protected !== protectedMode || protectedMode && uploaded.preview.length)
+          throw new ApiError("Le serveur n'a pas confirmé l'import protégé.", 502);
         if (dataset) {
           try { await api(`/session/${dataset.session_id}`, undefined, "DELETE"); }
           catch (reason) {
@@ -131,13 +136,18 @@ export function useWorkflow() {
     resetResults(); setConfig(next); setConfigured(false);
   }
 
-  async function configure() {
+  async function configure(protocol?: FinalPartitionRequest) {
     if (!dataset) return;
     const valid = await perform("Validation de la configuration…", async () => {
-      await api("/config", { session_id: dataset.session_id, mode: config.mode,
+      const configured = await api<{ reservation?: FinalPartition | null }>("/config", { session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint, mode: config.mode,
         target: config.mode === "supervised" ? config.target : null,
-        task: config.mode === "supervised" ? config.task : "auto" });
+        task: config.mode === "supervised" ? config.task : "auto",
+        ...(dataset.protected ? { final_protocol: protocol } : {}) });
+      if (dataset.protected && (!protocol || !configured.reservation))
+        throw new ApiError("Réservation finale absente après la configuration.", 502);
+      if (configured.reservation) requireDatasetMatch(dataset.dataset_fingerprint, configured.reservation.dataset_fingerprint);
       resetResults(); setConfigured(true);
+      setReservation(configured.reservation ?? null); setFinalProtocol(protocol ?? null);
     }, 0);
     if (valid) {
       // The next call loads EDA directly, after the server accepted the configuration.
@@ -155,7 +165,7 @@ export function useWorkflow() {
     if (!dataset || lock.current) return;
     setSelected(column); setPreview(null);
     void perform("Calcul de la comparaison…", async () => {
-      setPreview(await api("/preview", { session_id: dataset.session_id, column, choice, options: { ...options, test_size_pct: testSize } }));
+      setPreview(await api("/preview", { session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint, column, choice, options: { ...options, test_size_pct: testSize } }));
     });
   }
 
@@ -167,7 +177,7 @@ export function useWorkflow() {
     if (changesType && dataset) {
       void perform("Recalcul des opérations pour le type choisi…", async () => {
         const next = { ...choices, [column]: choice };
-        const data = await api<{ features: Recommendation[]; sample_note?: string }>("/analyze", { session_id: dataset.session_id, options: { ...options, test_size_pct: testSize }, choices: next });
+        const data = await api<{ features: Recommendation[]; sample_note?: string }>("/analyze", { session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint, options: { ...options, test_size_pct: testSize }, choices: next });
         const refreshedFeature = feature ? await loadFeature(dataset.session_id, feature.column, next) : null;
         setChoices(next); setRecommendations(data.features); setAnalysisNote(data.sample_note ?? ""); setPreview(null); setResult(null); setReport(null); setAfterEda(null); setEvaluation(null); setPipelineReviewed(false);
         setFeature(refreshedFeature);
@@ -176,14 +186,14 @@ export function useWorkflow() {
     }
     setChoices(previous => ({ ...previous, [column]: choice }));
     setResult(null); setReport(null); setPipelineReviewed(false); setPreview(null); setAfterEda(null); setEvaluation(null);
-    if (step === 4) compare(column, choice);
+    if (step === 5) compare(column, choice);
   }
 
   function acceptAll() {
     if (lock.current) return;
     if (!dataset) return;
     void perform("Recalcul des recommandations initiales…", async () => {
-      const data = await api<{ features: Recommendation[]; sample_note?: string }>("/analyze", { session_id: dataset.session_id, options: { ...options, test_size_pct: testSize } });
+      const data = await api<{ features: Recommendation[]; sample_note?: string }>("/analyze", { session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint, options: { ...options, test_size_pct: testSize } });
       const refreshedFeature = feature ? await loadFeature(dataset.session_id, feature.column, {}) : null;
       setChoices({}); setRecommendations(data.features); setAnalysisNote(data.sample_note ?? "");
       setFeature(refreshedFeature);
@@ -219,11 +229,12 @@ export function useWorkflow() {
       await perform("Traitement dans le worker Python…", async () => {
         const generation = context.current;
         const next = await api<Result>("/preprocess", {
-          session_id: dataset.session_id, choices, options: { ...options, test_size_pct: testSize },
+          session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint, choices, options: { ...options, test_size_pct: testSize },
         });
         if (generation !== context.current) return;
+        requireDatasetMatch(dataset.dataset_fingerprint, next.dataset_fingerprint);
         setResult(next);
-      }, 4);
+      }, 5);
     } finally {
       setProcessing(false);
     }
@@ -231,28 +242,38 @@ export function useWorkflow() {
 
   async function openExports() {
     if (!dataset || !result || !configured) return;
-    setStep(5);
+    setStep(6);
     if (!report) await perform("Chargement du rapport d’exécution…", async () => {
       setReport(await api(`/report/${dataset.session_id}`));
-    }, 5);
+    }, 6);
   }
 
   async function applyOptions(next: Options) {
     if (!dataset) return;
     await perform("Recalcul des recommandations avec les réglages…", async () => {
-      const data = await api<{ features: Recommendation[]; sample_note?: string }>("/analyze", { session_id: dataset.session_id, options: { ...next, test_size_pct: next.test_size_pct ?? testSize }, choices });
+      const data = await api<{ features: Recommendation[]; sample_note?: string }>("/analyze", { session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint, options: { ...next, test_size_pct: next.test_size_pct ?? testSize }, choices });
       setOptions(next); setRecommendations(data.features); setAnalysisNote(data.sample_note ?? ""); setPreview(null); setResult(null); setReport(null);
       setAfterEda(null); setEvaluation(null); setPipelineReviewed(false); setSelected(null);
       setTestSize(typeof next.test_size_pct === "number" ? next.test_size_pct : testSize);
     });
   }
 
-  async function evaluate(family: string, folds: number, timeColumn: string) {
+  function changeFeatureEngineering(next: Options) {
+    if (lock.current) return;
+    setOptions(next);
+    setPreview(null); setSelected(null); setEvaluation(null); setResult(null); setReport(null); setAfterEda(null);
+  }
+
+  async function evaluate(family: string, folds: number, timeColumn: string,
+                          modelParams: Record<string, string | number> = {}) {
     if (!dataset) return;
     await perform("Validation croisée dans le worker Python…", async () => {
       setEvaluation(null);
-      setEvaluation(await api("/evaluate", { session_id: dataset.session_id, options: { ...options, test_size_pct: testSize }, family, folds,
-        time_column: timeColumn || null }));
+      const response = await api<EvaluationResult>("/evaluate", buildEvaluationRequest(
+        dataset.session_id, dataset.dataset_fingerprint, { ...options, test_size_pct: testSize },
+        family, folds, timeColumn, modelParams));
+      requireDatasetMatch(dataset.dataset_fingerprint, response.contract?.dataset_fingerprint);
+      setEvaluation(response);
     });
   }
 
@@ -287,7 +308,7 @@ export function useWorkflow() {
   async function prepareExcel() {
     if (!dataset || !result || !configured) return;
     await perform("Préparation du dataset Excel…", async () => {
-      await api("/export-excel", { session_id: dataset.session_id });
+      await api("/export-excel", { session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint });
       setResult(previous => previous ? { ...previous, downloads: [...new Set([...previous.downloads, "full_xlsx"])] } : previous);
     });
   }
@@ -302,20 +323,20 @@ export function useWorkflow() {
 
   async function download(kind: string) {
     if (!dataset || !result || !configured || !result.downloads.includes(kind)) return;
-    await perform("Téléchargement du fichier…", () => downloadFile(dataset.session_id, kind), 5);
+    await perform("Téléchargement du fichier…", () => downloadFile(dataset.session_id, kind), 6);
   }
 
-  const completed = [configured, !!eda, !!recommendations, pipelineReviewed, !!result, !!report];
+  const completed = [configured, !!eda, !!recommendations, pipelineReviewed, pipelineReviewed, !!result, !!report];
   const nodes: SceneNode[] = stages.map((stage, index) => ({
     label: stage.short,
     state: failedStep === index ? "error" : index === step ? "active"
-      : completed[index] ? index === 5 && result?.warnings.length ? "warning" : "complete" : "pending",
-    disabled: !!busy || (index > 0 && !configured) || (index === 5 && !result),
+      : completed[index] ? index === 6 && result?.warnings.length ? "warning" : "complete" : "pending",
+    disabled: !!busy || (index > 0 && !configured) || (index === 6 && !result),
   }));
 
-  return { step, dataset, config, configured, eda, feature, featureError, recommendations, choices, selected, preview, result, report,
+  return { step, dataset, config, configured, reservation, finalProtocol, eda, feature, featureError, recommendations, choices, selected, preview, result, report,
     busy, processing, error, uploadProgress, testSize, pipelineReviewed, nodes, options, evaluation, afterEda, analysisNote,
-    applyOptions, evaluate, inspectResults, prepareExcel, importConfiguration, closeSession, download,
+    applyOptions, changeFeatureEngineering, evaluate, inspectResults, prepareExcel, importConfiguration, closeSession, download,
     changeTestSize, changeImbalance, setPipelineReviewed, navigate, importFile, changeConfig, configure, compare, choose,
     acceptAll, selectFeature, run, openExports,
   };

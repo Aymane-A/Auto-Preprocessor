@@ -4,8 +4,30 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+class FeatureOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    id: str = Field(min_length=1, max_length=80)
+    kind: Literal["numeric_bin", "arithmetic", "interaction", "group_aggregation"]
+    inputs: list[str] = Field(min_length=1, max_length=16)
+    output: str = Field(min_length=1, max_length=80)
+    params: dict[str, str | int | float | list[float]]
+
+
+class FeatureEngineeringOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    version: Literal[1] = 1
+    operations: list[FeatureOperation] = Field(default_factory=list, max_length=64)
+
+    @model_validator(mode="after")
+    def valid_operations(self):
+        from feature_engineering import validate_fe_config
+        validate_fe_config(self.model_dump())
+        return self
+
+
 class WebOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    feature_engineering: FeatureEngineeringOptions = Field(default_factory=FeatureEngineeringOptions)
     imbalance_method: Literal["none", "class_weight", "random_over", "smote", "smotenc", "random_under"] = "none"
     imbalance_ratio: float = Field(.5, gt=0, le=1)
     imbalance_neighbors: int = Field(5, ge=1, le=50)
@@ -92,11 +114,35 @@ Choice = str | dict[str, StepChoice]
 class SessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str
+    dataset_fingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+
+
+class FinalPartitionRequest(SessionRequest):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["final_holdout"] = "final_holdout"
+    split: Literal["row", "group", "time"] = "row"
+    seed: int = Field(42, ge=0, le=2**32-1)
+    stratify: bool = False
+    holdout_fraction: float = Field(.1, gt=0, lt=.5)
+    group_column: str | None = None
+    time_column: str | None = None
+    time_gap_rows: int = Field(0, ge=0, le=1000)
+    version: Literal[1] = 1
+
+    @model_validator(mode="after")
+    def compatible_split(self):
+        from protocol_contracts import EvaluationProtocol
+        EvaluationProtocol(**self.model_dump(exclude={"session_id", "dataset_fingerprint"}))
+        return self
 
 
 class AnalysisRequest(SessionRequest):
     options: WebOptions = Field(default_factory=WebOptions)
     choices: dict[str, Choice] = Field(default_factory=dict)
+
+
+class EncodingAssistantRequest(AnalysisRequest):
+    features: list[str] = Field(min_length=1, max_length=5)
 
 
 class Preview(SessionRequest):
@@ -109,33 +155,82 @@ class Execute(AnalysisRequest):
     choices: dict[str, Choice] = Field(default_factory=dict)
 
 
+class TrackingOptions(BaseModel):
+    """Opt-in local experiment tracking; never part of the model recipe."""
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    experiment_name: str = Field("AutoPrépa", max_length=80)
+    backend_dir: str | None = Field(None, max_length=1024)
+    run_name: str | None = Field(None, max_length=80)
+
+
 class Evaluation(SessionRequest):
+    tracking: TrackingOptions = Field(default_factory=TrackingOptions)
     options: WebOptions = Field(default_factory=WebOptions)
     family: Literal["linear", "logistic", "decision_tree", "random_forest", "gradient_boosting", "knn", "svm", "neural_network", "xgboost", "lightgbm"] = "linear"
     folds: int = Field(3, ge=2, le=5)
     time_column: str | None = None
     candidates: list[Literal["none", "standard", "robust", "minmax"]] = Field(default_factory=lambda: ["none", "standard", "robust"], min_length=1, max_length=4)
+    model_params: dict[str, int | float | str | bool | None] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_model_params(self):
+        if self.family == "knn":
+            from custom_knn import validate_knn_model_params
+            validate_knn_model_params(self.model_params)
+        elif self.model_params:
+            raise ValueError("Les paramètres du modèle dans cette comparaison sont réservés à KNN.")
+        return self
 
 
 class NestedEvaluation(SessionRequest):
+    tracking: TrackingOptions = Field(default_factory=TrackingOptions)
     options: WebOptions = Field(default_factory=WebOptions)
     family: Literal["linear", "logistic", "decision_tree", "random_forest", "gradient_boosting", "knn", "svm", "neural_network", "xgboost", "lightgbm"] = "linear"
     outer_folds: int = Field(3, ge=2, le=5)
     inner_folds: int = Field(3, ge=2, le=5)
     time_column: str | None = None
     group_column: str | None = None
+    time_gap_rows: int = Field(0, ge=0, le=1000)
     selection_counts: list[int] = Field(default_factory=list, max_length=4)
     scalers: list[Literal["none", "standard", "robust", "minmax"]] = Field(default_factory=list, max_length=4)
     model_params: list[dict[str, int | float | str | bool | None]] = Field(default_factory=lambda: [{}], min_length=1, max_length=4)
 
     @model_validator(mode="after")
     def validate_nested(self):
+        if self.family == "knn":
+            from custom_knn import validate_knn_model_params
+            for item in self.model_params:
+                validate_knn_model_params(item)
         if self.time_column is not None and self.group_column is not None:
             raise ValueError("Choisissez un découpage temporel ou groupé, pas les deux.")
+        if self.time_gap_rows and self.time_column is None:
+            raise ValueError("time_gap_rows exige une colonne temporelle.")
         if any(value < 1 or value > 200 for value in self.selection_counts):
             raise ValueError("Les nombres de features doivent être entre 1 et 200.")
         count_methods = {"kbest", "chi2", "anova", "mutual_info", "rfe", "forward",
                          "backward", "l1", "elastic_net", "select_from_model", "random_forest"}
         if self.selection_counts and self.options.selection_method not in count_methods:
             raise ValueError("selection_counts n'agit pas sur la méthode de sélection choisie.")
+        return self
+
+
+class FinalEvaluation(NestedEvaluation):
+    """Run development-only search and score one untouched final holdout."""
+    protocol: FinalPartitionRequest
+
+    @model_validator(mode="after")
+    def consistent_protocol(self):
+        if self.dataset_fingerprint is None:
+            raise ValueError("L'empreinte du jeu de données est obligatoire pour le test final.")
+        if self.protocol.session_id != self.session_id or self.protocol.dataset_fingerprint != self.dataset_fingerprint:
+            raise ValueError("La réservation finale doit correspondre au jeu de données courant.")
+        if self.protocol.time_gap_rows != self.time_gap_rows:
+            raise ValueError("Le gap temporel doit correspondre à la validation.")
+        if self.protocol.split == "time" and self.time_column != self.protocol.time_column:
+            raise ValueError("La colonne temporelle doit correspondre à la réservation.")
+        if self.protocol.split == "group" and self.group_column != self.protocol.group_column:
+            raise ValueError("La colonne de groupe doit correspondre à la réservation.")
+        if self.protocol.split == "row" and (self.time_column or self.group_column):
+            raise ValueError("La stratégie CV doit correspondre à la réservation.")
         return self

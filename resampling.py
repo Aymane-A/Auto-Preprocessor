@@ -2,7 +2,7 @@
 import time
 import numpy as np
 import pandas as pd
-from sklearn.neighbors import NearestNeighbors
+from custom_knn import NeighborIndex
 
 
 def _discrete_outputs(frame):
@@ -114,9 +114,9 @@ def rebalance(features, labels, method="none", strategy=.5, neighbors=5, seed=42
                         distance_x = np.column_stack([minority_x,codes])
                     else:
                         distance_x = minority_x
-                    nearest = NearestNeighbors(n_neighbors=k+1).fit(distance_x)
                     anchors = rng.integers(0, nmin, required)
-                    neighborhood = nearest.kneighbors(distance_x, return_distance=False)[:, 1:]
+                    neighborhood = NeighborIndex(distance_x).kneighbors(
+                        distance_x, k, exclude_positions=np.arange(nmin))[1]
                     partners = neighborhood[anchors, rng.integers(0, k, required)]
                     alpha = rng.random(required)[:, None]
                     rows = pd.DataFrame(minority_x[anchors] + alpha*(minority_x[partners]-minority_x[anchors]), columns=numeric_columns)

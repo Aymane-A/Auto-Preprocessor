@@ -86,6 +86,30 @@ def test_external_labels_and_values_cannot_choose_configuration():
     assert other_fold["metrics"] != first_fold["metrics"]
 
 
+def test_feature_engineering_is_fitted_inside_outer_training_fold():
+    frame = pd.DataFrame({"x": np.arange(36, dtype=float), "z": np.tile([1., 2.], 18),
+                          "target": np.tile([0, 1], 18)})
+    operation = {"id": "x_band", "kind": "numeric_bin", "inputs": ["x"],
+                 "output": "x_band", "params": {"strategy": "quantile", "bins": 3}}
+    config = PreprocessConfig(feature_engineering={"version": 1, "operations": [operation]},
+                              outlier_method="none", scaler_type="none", skew_threshold=100,
+                              noise_guard="off", min_features_for_collinearity=100,
+                              verbose=0)
+    original = nested_cross_validate(frame, "target", "logistic", config=config,
+                                     task="classification", outer_cv=2, inner_cv=2,
+                                     candidates=[{"selection_method": "variance"}])
+    first = original["fitted_outer_pipelines"][0].steps[0][1]
+    validation = original["outer_folds"][0]["validation_row_positions"]
+    changed = frame.copy()
+    changed.loc[validation, "x"] += 100000
+    repeated = nested_cross_validate(changed, "target", "logistic", config=config,
+                                     task="classification", outer_cv=2, inner_cv=2,
+                                     candidates=[{"selection_method": "variance"}])
+    next_first = repeated["fitted_outer_pipelines"][0].steps[0][1]
+    assert first.feature_engineer_.edges_["x_band"] == next_first.feature_engineer_.edges_["x_band"]
+    assert first.feature_engineer_.recipe_["operations"] == [operation]
+
+
 def test_fold_filters_and_unknown_category_use_only_inner_train():
     frame = _frame()
     raw = frame.drop(columns="target")

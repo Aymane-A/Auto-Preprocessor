@@ -8,7 +8,8 @@ import type { Atmosphere } from "./OrbitalScene";
 import { stages } from "./workflow";
 import { useWorkflow } from "./useWorkflow";
 import { api } from "./api";
-import type { SelectionDetails, SelectionPreview } from "./api";
+import type { FinalPartitionRequest, SelectionDetails, SelectionPreview } from "./api";
+import type { FinalDraft } from "./panels";
 import "./style.css";
 
 const ImportPanel = lazy(() => import("./panels").then(module => ({ default: module.ImportPanel })));
@@ -20,7 +21,10 @@ const AppliedReport = lazy(() => import("./PipelinePanel").then(module => ({ def
 const AdvancedSettings = lazy(() => import("./AdvancedSettings").then(module => ({ default: module.AdvancedSettings })));
 const EvaluationPanel = lazy(() => import("./AdvancedSettings").then(module => ({ default: module.EvaluationPanel })));
 const NestedEvaluationPanel = lazy(() => import("./NestedEvaluation").then(module => ({ default: module.NestedEvaluationPanel })));
+const FeatureEngineeringPanel = lazy(() => import("./FeatureEngineeringPanel").then(module => ({ default: module.FeatureEngineeringPanel })));
+const EncodingAssistant = lazy(() => import("./EncodingAssistant").then(module => ({ default: module.EncodingAssistant })));
 const OrbitalScene = lazy(() => import("./OrbitalScene").then(module => ({ default: module.OrbitalScene })));
+const defaultFinalDraft: FinalDraft = { split: "row", column: "", fraction: 10, seed: 42, gap: 0 };
 
 function Mark() {
   return <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -35,8 +39,11 @@ function App() {
   const [selectionError, setSelectionError] = useState("");
   const [selectionLoading, setSelectionLoading] = useState(false);
   const [selectionConfirmed, setSelectionConfirmed] = useState(false);
+  const [protectedMode, setProtectedMode] = useState(false);
+  const [finalDraft, setFinalDraft] = useState<FinalDraft>(defaultFinalDraft);
   const reducedMotion = useReducedMotionPreference();
   const { step, dataset, busy, result } = state;
+  useEffect(() => { setFinalDraft(defaultFinalDraft); }, [dataset?.session_id]);
   const current = stages[step];
   const appliedOptions = useMemo(() => ({ ...state.options, test_size_pct: state.testSize }), [state.options, state.testSize]);
   const selectionIdentity = JSON.stringify([dataset?.session_id, state.config, state.options, state.choices, state.testSize]);
@@ -48,7 +55,7 @@ function App() {
     if (!dataset || selectionLoading) return;
     setSelectionLoading(true); setSelectionError(""); setSelectionConfirmed(false);
     const requestedIdentity = selectionIdentity;
-    try { const response = await api<SelectionPreview>("/selection-preview", { session_id: dataset.session_id, options: appliedOptions, choices: state.choices });
+    try { const response = await api<SelectionPreview>("/selection-preview", { session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint, options: appliedOptions, choices: state.choices });
       if (requestedIdentity === selectionIdentityRef.current) setSelectionPreview(response); }
     catch (reason) { if (requestedIdentity === selectionIdentityRef.current) { setSelectionError(reason instanceof Error ? reason.message : "Aperçu impossible."); setSelectionPreview(null); } }
     finally { setSelectionLoading(false); }
@@ -61,7 +68,7 @@ function App() {
   }, [current.name]);
 
   function go(index: number) {
-    if (index === 5) void state.openExports();
+    if (index === 6) void state.openExports();
     else void state.navigate(index);
   }
 
@@ -107,7 +114,7 @@ function App() {
       </header>
       <main id="main-content" className="workspace" tabIndex={-1}>
         <div className="stage-heading">
-          <div><p className="stage-caption">Étape {String(step + 1).padStart(2, "0")} sur 06</p>
+          <div><p className="stage-caption">Étape {String(step + 1).padStart(2, "0")} sur 07</p>
             <h1 id="stage-title" tabIndex={-1}>{current.title}</h1><p>{current.text}</p></div>
           {dataset && <div className="dataset-badge"><strong>{dataset.filename}</strong>
             <span><AnimatedNumber value={dataset.shape[0]} digits={0} /> lignes / <AnimatedNumber value={dataset.shape[1]} digits={0} /> colonnes</span></div>}
@@ -139,12 +146,28 @@ function App() {
                   <div className="scene-heading"><span>Illustration du moteur</span></div>
                 </div>
               </section>
-              <ImportPanel dataset={dataset} config={state.config} busy={!!busy} onFile={file => void state.importFile(file)}
-                onChange={state.changeConfig} onConfigure={() => void state.configure()} />
+              <ImportPanel dataset={dataset} config={state.config} busy={!!busy} protectedMode={protectedMode}
+                finalDraft={finalDraft} onProtectedChange={setProtectedMode}
+                onFinalDraftChange={draft => { setFinalDraft(draft); if (state.configured) state.changeConfig({ ...state.config }); }}
+                onFile={file => void state.importFile(file, undefined, protectedMode)}
+                onChange={state.changeConfig} onConfigure={() => {
+                  let protocol: FinalPartitionRequest | undefined;
+                  if (dataset?.protected) protocol = {
+                    session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint,
+                    mode: "final_holdout", split: finalDraft.split, seed: finalDraft.seed,
+                    stratify: finalDraft.split === "row" && state.config.task === "classification",
+                    holdout_fraction: finalDraft.fraction / 100,
+                    group_column: finalDraft.split === "group" ? finalDraft.column : null,
+                    time_column: finalDraft.split === "time" ? finalDraft.column : null,
+                    time_gap_rows: finalDraft.split === "time" ? finalDraft.gap : 0, version: 1 };
+                  void state.configure(protocol);
+                }} />
+              {state.reservation && <p role="status" className="notice">Test final réservé : {state.reservation.development_positions.length} lignes de développement ; {state.reservation.final_test_positions.length} lignes protégées. Empreinte : {state.reservation.protocol_fingerprint.slice(0, 12)}…</p>}
               {dataset && <button disabled={!!busy} onClick={() => void state.closeSession()}>Fermer la session et ses fichiers temporaires</button>}
             </>}
 
             {step === 1 && (state.eda ? <>
+              {state.reservation && <p className="notice">Analyse descriptive du développement uniquement ({state.reservation.development_positions.length} lignes). Le test final reste masqué.</p>}
               <EdaPanel eda={state.eda} feature={state.feature} featureError={state.featureError} busy={!!busy} onFeature={state.selectFeature} />
               <div className="advance"><button className="primary" disabled={!!busy} onClick={() => go(2)}>Voir les recommandations</button></div>
             </> : !busy && <button onClick={() => go(1)}>Relancer l’analyse statistique</button>)}
@@ -160,14 +183,25 @@ function App() {
 
             {step === 3 && state.recommendations && <>
               <AdvancedSettings options={appliedOptions} busy={!!busy} onApply={next => void state.applyOptions(next)} onImport={file => void state.importConfiguration(file)} />
+              {dataset && <EncodingAssistant key={dataset.session_id} rows={state.recommendations} choices={state.choices}
+                options={appliedOptions} sessionId={dataset.session_id} fingerprint={dataset.dataset_fingerprint}
+                busy={!!busy} onChoice={state.choose} />}
               <PipelinePanel rows={state.recommendations} choices={state.choices} busy={!!busy}
                 onChoice={state.choose} workflow={state.nodes} onNavigate={go} />
               <div className="advance"><button className="primary" disabled={!!busy} onClick={() => {
                 state.setPipelineReviewed(true); go(4);
-              }}>Valider le pipeline et comparer</button></div>
+              }}>Configurer les variables créées</button></div>
             </>}
 
             {step === 4 && dataset && <>
+              <FeatureEngineeringPanel columns={dataset.columns.filter(column => column !== state.config.target)}
+                sessionId={dataset.session_id} datasetFingerprint={dataset.dataset_fingerprint}
+                options={appliedOptions} choices={state.choices} busy={!!busy}
+                onApply={state.changeFeatureEngineering} />
+              <div className="advance"><button className="primary" disabled={!!busy} onClick={() => go(5)}>Vérifier la sélection et exécuter</button></div>
+            </>}
+
+            {step === 5 && dataset && <>
               <section className="panel" aria-labelledby="selection-preview-title"><h2 id="selection-preview-title">Aperçu de la sélection</h2>
                 <p className="muted">Calculé sur le train du découpage choisi. La source reste intacte ; l’exécution ajuste de nouveau les paramètres.</p>
                 <button type="button" disabled={!!busy || selectionLoading} onClick={() => void previewSelection()}>{selectionLoading ? "Calcul de l’aperçu…" : "Calculer l’aperçu de sélection"}</button>
@@ -188,12 +222,15 @@ function App() {
                   <label className="selection-confirm"><input type="checkbox" checked={selectionConfirmed} onChange={event => setSelectionConfirmed(event.target.checked)} /> Je confirme la sélection de variables et l’exécution sur une copie des données.</label>
                 </>}
               </section>
+              {state.reservation && <p className="notice">Comparaisons et sélection sur les données de développement uniquement. Test final réservé : {state.reservation.final_test_positions.length} lignes.</p>}
               <EvaluationPanel columns={dataset.columns.filter(column => column !== state.config.target)} supervised={state.config.mode === "supervised"}
-                busy={!!busy} result={state.evaluation} onEvaluate={(family, folds, time) => void state.evaluate(family, folds, time)} />
+                task={state.config.task} busy={!!busy} result={state.evaluation}
+                onEvaluate={(family, folds, time, modelParams) => void state.evaluate(family, folds, time, modelParams)} />
               {state.config.mode === "supervised" && <NestedEvaluationPanel
                 key={`${dataset.session_id}|${state.config.target}|${state.config.task}|${JSON.stringify(state.options)}`}
-                sessionId={dataset.session_id} columns={dataset.columns} target={state.config.target}
+                sessionId={dataset.session_id} datasetFingerprint={dataset.dataset_fingerprint} columns={dataset.columns} target={state.config.target}
                 task={state.config.task} options={state.options} busy={!!busy}
+                initialReservation={state.reservation} reservedProtocol={state.finalProtocol}
                 onTaskChange={task => { state.changeConfig({ ...state.config, task }); go(0); }} />}
               <section className="processing-overview">
                 <ScientificScene label="État du parcours" nodes={state.nodes} running={state.processing} onSelect={go} />
@@ -208,16 +245,16 @@ function App() {
               {state.recommendations && <CleaningPanel rows={state.recommendations} choices={state.choices} selected={state.selected}
                 preview={state.preview} busy={!!busy} onChoice={state.choose} onReset={state.acceptAll}
                 onPreview={state.compare} view="preview" />}
-              <ExecutionPanel sessionId={dataset.session_id} busy={!!busy} runDisabled={!selectionConfirmed} result={result} onRun={size => void state.run(size)}
+              {dataset.protected ? <p className="notice">L’export 20 % reste disponible dans une session standard. Cette session garde le test final réservé pour l’évaluation indépendante.</p> : <ExecutionPanel sessionId={dataset.session_id} busy={!!busy} runDisabled={!selectionConfirmed} result={result} onRun={size => void state.run(size)}
                 imbalance={state.eda?.imbalance} options={state.options} onImbalance={state.changeImbalance}
                 rawCategorical={dataset.columns.some(col => state.choices[col] === "none" && /object|string|category/.test(dataset.dtypes[col] ?? ""))}
                 view="run" testSize={state.testSize} onTestSize={value => {
                   state.changeTestSize(value);
-                }} />
+                }} />}
               {result && <div className="advance"><button className="primary" disabled={!!busy} onClick={() => void state.openExports()}>Voir les exports</button></div>}
             </>}
 
-            {step === 5 && dataset && result && <>
+            {step === 6 && dataset && result && <>
               <section className="completion-overview">
                 <div><h2>Exécution disponible</h2><p>Les fichiers et le rapport correspondent aux choix de cette exécution.</p></div>
                 <ScientificScene label="Réseau scientifique, confirmation de fin du traitement" celebrate />

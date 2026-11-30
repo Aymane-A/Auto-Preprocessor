@@ -18,9 +18,38 @@ from sklearn.metrics import (accuracy_score, average_precision_score,
 from sklearn.model_selection import GroupKFold, KFold, StratifiedKFold, TimeSeriesSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer
+from sklearn.base import BaseEstimator, ClassifierMixin
 
 from auto_preprocessor import AutoPreprocessor, PreprocessConfig, to_sparse_matrix
 from model_evaluation import _model
+from protocol_contracts import dataset_fingerprint, attach_preprocessor_lineage
+from resampling import rebalance, class_profile
+
+
+class TrainingResampledClassifier(ClassifierMixin, BaseEstimator):
+    """Fit a fresh classifier on resampled training rows; predict on original rows."""
+
+    def __init__(self, model, method="none", ratio=.5, neighbors=5, seed=42):
+        self.model, self.method, self.ratio, self.neighbors, self.seed = model, method, ratio, neighbors, seed
+
+    def fit(self, X, y):
+        from sklearn.base import clone
+        features = pd.DataFrame(X)
+        self.training_profile_ = class_profile(y)
+        selected, labels, self.resampling_ = rebalance(features, y, self.method,
+            self.ratio, self.neighbors, self.seed)
+        self.model_ = clone(self.model).fit(selected, labels)
+        self.classes_ = self.model_.classes_
+        return self
+
+    def predict(self, X):
+        return self.model_.predict(X)
+
+    def predict_proba(self, X):
+        return self.model_.predict_proba(X)
+
+    def decision_function(self, X):
+        return self.model_.decision_function(X)
 
 
 def _splitter(mode, folds, seed, time_gap_rows=0):
@@ -50,10 +79,20 @@ def _splits(mode, folds, seed, X, y, groups, time_gap_rows=0):
     return list(splitter.split(X, y))
 
 
-def _pipeline(config, family, classification, model_parameters):
+def _pipeline(config, family, classification, model_parameters, resampling=None):
     model = _model(family, classification, config.random_state)
+    if family == "knn":
+        from custom_knn import validate_knn_model_params
+        validate_knn_model_params(model_parameters or {})
+        model.set_params(max_distance_bytes=min(model.max_distance_bytes, config.max_dense_bytes))
     if model_parameters:
         model.set_params(**model_parameters)
+    if resampling and resampling.get("method", "none") != "none":
+        if not classification:
+            raise ValueError("Le rééquilibrage exige une classification.")
+        if config.sparse_output:
+            raise ValueError("Le rééquilibrage imbriqué exige une sortie dense ; désactivez sparse_output.")
+        model = TrainingResampledClassifier(model, **resampling)
     stages = [AutoPreprocessor(config, task="classification" if classification else "regression")]
     if config.sparse_output:
         stages.append(FunctionTransformer(to_sparse_matrix))
@@ -67,6 +106,16 @@ def _require_safe_wrapper(pipeline):
 
 
 def _metrics(y_true, predicted, scores, classes, classification):
+    actual, predicted = np.asarray(y_true), np.asarray(predicted)
+    if actual.ndim != 1 or predicted.ndim != 1 or len(actual) != len(predicted) or not len(actual):
+        raise ValueError("Cibles et prédictions non alignées.")
+    if pd.isna(actual).any() or pd.isna(predicted).any():
+        raise ValueError("Cibles ou prédictions manquantes.")
+    if not classification and (not np.isfinite(actual.astype(float)).all()
+                               or not np.isfinite(predicted.astype(float)).all()):
+        raise ValueError("Cibles ou prédictions non finies.")
+    if scores is not None and (len(scores) != len(actual) or not np.isfinite(np.asarray(scores, dtype=float)).all()):
+        raise ValueError("Scores de prédiction invalides.")
     if not classification:
         return {"mae": float(mean_absolute_error(y_true, predicted)),
                 "rmse": float(np.sqrt(mean_squared_error(y_true, predicted))),
@@ -92,7 +141,8 @@ def _metrics(y_true, predicted, scores, classes, classification):
 def nested_cross_validate(frame, target, family, *, config=None, task="auto",
                           outer_cv=3, inner_cv=3, candidates=None, model_params=None,
                           split_mode="auto", time_column=None, groups=None,
-                          max_rows=5000, time_gap_rows=0):
+                          max_rows=5000, time_gap_rows=0, source_fingerprint=None,
+                          original_positions=None, resampling=None):
     """Select configurations in inner CV; evaluate one refit per outer fold.
 
     ``candidates`` is a sequence of PreprocessConfig override dictionaries;
@@ -117,6 +167,7 @@ def nested_cross_validate(frame, target, family, *, config=None, task="auto",
     if time_column is None and time_gap_rows:
         raise ValueError("time_gap_rows exige une colonne temporelle.")
     base = config or PreprocessConfig(verbose=0)
+    source_fingerprint = source_fingerprint or dataset_fingerprint(frame)
     if not isinstance(base, PreprocessConfig):
         raise TypeError("config doit être un PreprocessConfig.")
     candidate_overrides = list(candidates) if candidates is not None else [{}]
@@ -133,7 +184,11 @@ def nested_cross_validate(frame, target, family, *, config=None, task="auto",
 
     kept = frame[target].notna().to_numpy()
     source_positions = np.flatnonzero(kept)
-    data = frame.iloc[source_positions]
+    if original_positions is not None:
+        if len(original_positions) != len(frame) or len(set(original_positions)) != len(frame):
+            raise ValueError("Positions source invalides.")
+        source_positions = np.asarray(original_positions)[source_positions]
+    data = frame.iloc[np.flatnonzero(kept)]
     if len(data) < 20:
         raise ValueError("La CV imbriquée exige au moins 20 cibles renseignées.")
     if len(data) > max_rows:
@@ -167,7 +222,9 @@ def nested_cross_validate(frame, target, family, *, config=None, task="auto",
         raise ValueError("Les groupes doivent utiliser GroupKFold.")
     excluded = [target] + ([time_column] if time_column is not None else [])
     X = data.drop(columns=excluded)
-    group_values = np.asarray(groups)[source_positions] if groups is not None else None
+    group_values = np.asarray(groups)[np.flatnonzero(kept)] if groups is not None else None
+    if group_values is not None and time_column is not None:
+        raise ValueError("Découpages groupé et temporel incompatibles.")
     outer_splits = _splits(mode, outer_cv, base.random_state, X, y, group_values,
                            time_gap_rows=time_gap_rows)
     scoring = "balanced_accuracy" if classification else "neg_mean_absolute_error"
@@ -198,29 +255,40 @@ def nested_cross_validate(frame, target, family, *, config=None, task="auto",
             cfg = replace(base, **overrides, preserve_rows=True, transform_target=False)
             for parameters in model_options:
                 scores = []
+                inner_resampling = []
                 for inner_train, inner_valid in inner_splits:
-                    pipeline = _pipeline(cfg, family, classification, parameters)
+                    pipeline = _pipeline(cfg, family, classification, parameters, resampling)
                     pipeline.fit(X_train.iloc[inner_train], y_train[inner_train])
+                    attach_preprocessor_lineage(pipeline.steps[0][1],
+                        source_fingerprint=source_fingerprint,
+                        training_positions=tuple(int(i) for i in source_positions[outer_train[inner_train]]),
+                        fit_scope="inner_train")
                     _require_safe_wrapper(pipeline)
+                    inner_resampling.append(getattr(pipeline.steps[-1][1], "resampling_", None))
                     score = float(scorer(pipeline, X_train.iloc[inner_valid], y_train[inner_valid]))
                     if not np.isfinite(score):
                         raise ValueError("Score interne non fini.")
                     scores.append(score)
                 evaluations.append({"preprocessing": dict(overrides), "model": dict(parameters),
-                                    "scores": scores, "mean": float(np.mean(scores))})
+                                    "scores": scores, "mean": float(np.mean(scores)),
+                                    "resampling": inner_resampling})
         chosen = max(evaluations, key=lambda item: item["mean"])
         chosen_cfg = replace(base, **chosen["preprocessing"], preserve_rows=True,
                              transform_target=False)
-        final = _pipeline(chosen_cfg, family, classification, chosen["model"])
+        final = _pipeline(chosen_cfg, family, classification, chosen["model"], resampling)
         final.fit(X_train, y_train)
+        attach_preprocessor_lineage(final.steps[0][1], source_fingerprint=source_fingerprint,
+            training_positions=tuple(int(i) for i in source_positions[outer_train]),
+            fit_scope="outer_train")
         _require_safe_wrapper(final)
         predicted = final.predict(X_valid)
         score_values = None
         if classification and len(classes) == 2:
             model = final.steps[-1][1]
-            if hasattr(final, "predict_proba"):
+            scoring_model = getattr(model, "model_", model)
+            if hasattr(scoring_model, "predict_proba"):
                 score_values = final.predict_proba(X_valid)[:, list(model.classes_).index(classes[1])]
-            elif hasattr(final, "decision_function"):
+            elif hasattr(scoring_model, "decision_function"):
                 score_values = final.decision_function(X_valid)
         metrics = _metrics(y_valid, predicted, score_values, classes, classification)
         metric_warnings = inner_metric_warnings
@@ -236,6 +304,7 @@ def nested_cross_validate(frame, target, family, *, config=None, task="auto",
                                                                        "model": chosen["model"]},
                              "metric_warnings": metric_warnings,
                              "selected_features": list(final.steps[0][1].final_feature_names_),
+                             "resampling": getattr(final.steps[-1][1], "resampling_", None),
                              "inner_search": evaluations,
                              "elapsed_seconds": float(perf_counter() - fold_started),
                              "pipeline_fit_count": len(inner_splits) * len(evaluations) + 1})

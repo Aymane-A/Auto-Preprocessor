@@ -238,6 +238,24 @@ def test_predictive_comparison_endpoint(family):
             assert response.json()["results"][0]["scaler"] == "standard"
 
 
+def test_knn_comparison_endpoint_uses_requested_configuration():
+    rng = np.random.default_rng(42)
+    frame = pd.DataFrame({"x": rng.normal(size=64), "z": rng.normal(size=64),
+                          "label": np.arange(64) % 2})
+    with TestClient(create_app(), base_url="http://localhost") as client:
+        sid = client.post("/api/upload", files={"file": ("knn.csv", frame.to_csv(index=False).encode())}).json()["session_id"]
+        assert client.post("/api/config", json={"session_id": sid, "mode": "supervised", "target": "label"}).status_code == 200
+        params = {"n_neighbors": 5, "metric": "manhattan", "weights": "distance"}
+        response = client.post("/api/evaluate", json={"session_id": sid, "family": "knn", "folds": 2,
+                                                     "candidates": ["standard"], "model_params": params})
+        assert response.status_code == 200, response.text
+        assert response.json()["model_params"] == params
+        assert len(response.json()["results"][0]["scores"]) == 2
+        rejected = client.post("/api/evaluate", json={"session_id": sid, "family": "knn", "folds": 2,
+                                                     "candidates": ["standard"], "model_params": {"metric": "cosine"}})
+        assert rejected.status_code == 422
+
+
 def test_regression_target_export_and_temporal_validation():
     rng = np.random.default_rng(15)
     frame = pd.DataFrame({"row_key": [f"r{i}" for i in range(80)], "x": rng.normal(size=80),

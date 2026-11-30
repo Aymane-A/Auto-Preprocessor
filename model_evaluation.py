@@ -8,7 +8,6 @@ from sklearn.ensemble import (HistGradientBoostingClassifier, HistGradientBoosti
                               RandomForestClassifier, RandomForestRegressor)
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.model_selection import KFold, StratifiedKFold, TimeSeriesSplit, cross_val_score
-from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
 from sklearn.neural_network import MLPClassifier, MLPRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer
@@ -16,6 +15,7 @@ from sklearn.svm import SVC, SVR
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 from auto_preprocessor import AutoPreprocessor, PreprocessConfig, to_sparse_matrix
+from custom_knn import CustomKNNClassifier, CustomKNNRegressor
 
 
 def _model(family, classification, seed):
@@ -27,7 +27,7 @@ def _model(family, classification, seed):
                           RandomForestRegressor(n_estimators=50, random_state=seed)),
         "gradient_boosting": (HistGradientBoostingClassifier(random_state=seed),
                               HistGradientBoostingRegressor(random_state=seed)),
-        "knn": (KNeighborsClassifier(n_neighbors=3), KNeighborsRegressor(n_neighbors=3)),
+        "knn": (CustomKNNClassifier(n_neighbors=3), CustomKNNRegressor(n_neighbors=3)),
         "svm": (SVC(), SVR()),
         "neural_network": (MLPClassifier(max_iter=300, random_state=seed),
                            MLPRegressor(max_iter=300, random_state=seed)),
@@ -45,7 +45,8 @@ def _model(family, classification, seed):
 
 
 def compare_preprocessing(frame, target, family, *, config=None, task="auto", cv=3,
-                          time_column=None, candidates=("none", "standard", "robust"), max_rows=5000):
+                          time_column=None, candidates=("none", "standard", "robust"), max_rows=5000,
+                          model_params=None):
     """Score up to four scaling settings using identical splits and a new fit in each fold.
 
     The result is exploratory CV evidence. Use an independent holdout to assess a chosen setting.
@@ -59,6 +60,12 @@ def compare_preprocessing(frame, target, family, *, config=None, task="auto", cv
     if not 20 <= len(data) <= max_rows:
         raise ValueError(f"L'évaluation nécessite entre 20 et {max_rows} cibles renseignées.")
     base = config or PreprocessConfig(verbose=0)
+    model_params = model_params or {}
+    if family == "knn":
+        from custom_knn import validate_knn_model_params
+        validate_knn_model_params(model_params)
+    elif model_params:
+        raise ValueError("Les paramètres du modèle dans cette comparaison sont réservés à KNN.")
     if base.sparse_output and family == "gradient_boosting":
         raise ValueError("Gradient boosting histogramme exige une entrée dense. Désactivez sparse_output.")
     seed = base.random_state
@@ -76,7 +83,7 @@ def compare_preprocessing(frame, target, family, *, config=None, task="auto", cv
         splitter = StratifiedKFold(n_splits=cv, shuffle=True, random_state=seed)
     else:
         splitter = KFold(n_splits=cv, shuffle=True, random_state=seed)
-    features = data.drop(columns=[target])
+    features = data.drop(columns=[target] + ([time_column] if time_column is not None else []))
     labels = data[target]
     if classification:
         labels = pd.factorize(labels, sort=True)[0]
@@ -92,11 +99,18 @@ def compare_preprocessing(frame, target, family, *, config=None, task="auto", cv
         stages = [AutoPreprocessor(cfg, task=resolved)]
         if cfg.sparse_output:
             stages.append(FunctionTransformer(to_sparse_matrix))
-        pipeline = make_pipeline(*stages, _model(family, classification, seed))
+        model = _model(family, classification, seed)
+        if family == "knn":
+            model.set_params(max_distance_bytes=min(model.max_distance_bytes, cfg.max_dense_bytes), **model_params)
+        pipeline = make_pipeline(*stages, model)
         scores = cross_val_score(pipeline, features, labels, cv=splits, scoring=scoring, error_score="raise")
         results.append({"scaler": scaler, "scores": scores.tolist(), "mean": float(scores.mean()),
                         "std": float(scores.std(ddof=1))})
-    return {"family": family, "scoring": scoring, "folds": cv, "adaptive_recommendations": False, "results": results}
+    effective_model = _model("knn", classification, seed).set_params(**model_params) if family == "knn" else None
+    effective_params = ({key: getattr(effective_model, key) for key in ("n_neighbors", "metric", "weights")}
+                        if effective_model is not None else {})
+    return {"family": family, "model_params": effective_params, "scoring": scoring, "folds": cv,
+            "adaptive_recommendations": False, "results": results}
 
 
 def nested_cross_validate(*args, **kwargs):

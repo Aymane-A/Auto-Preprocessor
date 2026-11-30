@@ -1,5 +1,7 @@
 # AutoPrepa
 
+**Release version: 1.0.0.** See [release notes](RELEASE_NOTES_v1.0.0.md).
+
 **Local, leakage-aware preprocessing for tabular machine-learning datasets: a scikit-learn-compatible Python module with a browser interface and a Tkinter desktop app.**
 
 AutoPrepa (repository name: `Auto-Preprocessor`; environment variables use the `AUTOPREP_` prefix) is a university engineering project. It inspects a tabular dataset, recommends a preprocessing pipeline per column, lets you review and adjust it, and exports a fully numeric dataset together with the fitted preprocessor and a report.
@@ -21,6 +23,10 @@ It supports supervised classification and regression as well as unsupervised pre
 - Review and modify per-column preprocessing recommendations.
 - Configure imputation, scaling, outlier handling, categorical and text encoding, feature selection, and class-imbalance handling.
 - Compare preprocessing configurations using cross-validation, including nested evaluation options.
+- Define feature-engineering recipes and use the project-owned configurable KNN engine.
+- Reserve a protected final holdout, run nested CV on development data, and evaluate the final configuration once.
+- Optionally record safe evaluation summaries in a local MLflow store.
+- Optionally request local encoding advice from Ollama using `qwen3.5:9b`.
 - Export transformed training, testing, and full datasets, along with reports and the fitted preprocessor.
 - Run the web interface or the Tkinter desktop application locally.
 
@@ -33,6 +39,9 @@ Recommendations are statistical guidance, not a guarantee of predictive performa
 - Node.js 20.19+ or 22.12+, and npm (only for the web interface)
 
 Python runtime dependencies are in `requirements.txt`, development and testing dependencies in `requirements-dev.txt`, and frontend dependencies are locked in `frontend/package-lock.json`.
+MLflow is optional and installed separately with `requirements-mlflow.txt`.
+The Encoding Assistant requires a separately installed, running Ollama service
+with the local `qwen3.5:9b` model. AutoPrepa never downloads the model.
 
 ## Installation and Launch
 
@@ -52,6 +61,9 @@ py -3.13 -m venv .venv
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
+
+For optional local MLflow tracking, run `python -m pip install -r requirements-mlflow.txt`.
+Ordinary preprocessing and encoding do not require MLflow or Ollama.
 
 If PowerShell blocks activation, skip it and call the environment's Python directly:
 
@@ -118,7 +130,7 @@ print(prep.report())
 
 Always call `fit_transform` on the training data and `transform` on the test data.
 
-## Benchmark Results
+## Historical Benchmark Results
 
 Protocol: cross-validation with the preprocessor refitted inside each fold, identical raw columns and splits for every approach, and a shuffled-target check to detect leakage. The approaches compared are a naive baseline, a standard scikit-learn pipeline (median imputation, scaling, One-Hot), AutoPrepa, and AutoPrepa with leaky columns dropped.
 
@@ -167,6 +179,8 @@ Web limits can be adjusted with `AUTOPREP_MAX_TABLE_MB`, `AUTOPREP_WORKER_MB`, a
 
 ## Known Limitations
 
+- Encoding Assistant advice is limited to five columns per request. Local CPU inference can take about a minute; an unavailable Ollama service or model is reported while the normal encoders remain available. Review advice before applying it.
+- The protected final evaluation can be executed only once per session. M4 JSON save-dialog visual acceptance remains deferred until it is exercised in the desktop UI.
 - A column that legitimately leaks the target is dropped automatically only when at least 10 candidate columns exist; otherwise it is only flagged.
 - Leakage detection tests columns one at a time, so leakage spread across several columns is not detected.
 - Preprocessing cannot create signal: if features and target are unrelated, scores stay near chance.
@@ -180,7 +194,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The latest local run reported **594 passed, 72 warnings**. The suite covers unit tests, integration workflows, scientific validation, regression checks, and feature selection. This result corresponds to the tested local state, so re-run the suite against the current commit before making release or publication claims.
+See `M6_RELEASE_VALIDATION.md` for results run against this release candidate.
 
 Frontend tests and build:
 

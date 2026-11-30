@@ -1581,7 +1581,7 @@ def test_invariant_c4_task_label_keeps_circumflex():
 
     source = (Path(__file__).resolve().parents[2] / "app_preprocess.py").read_text(encoding="utf-8")
     assert "Tâche" in source
-    
+
 
 def test_invariant_every_applied_override_is_noted_without_overwrite():
     # pyrefly: ignore[missing-import]

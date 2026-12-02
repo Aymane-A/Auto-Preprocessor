@@ -217,7 +217,7 @@ def isolated(function, *args, limits):
         message = str(exc)
         if re.search("mémoire|memory|allocat|budget", message, re.I):
             raise HTTPException(507, "Limite mémoire atteinte pendant le traitement.") from exc
-        LOG.warning("Échec du traitement isolé (%s)", type(exc).__name__)
+        LOG.exception("Échec du traitement isolé (%s)", type(exc).__name__)
         raise HTTPException(422, "Traitement impossible pour ces données ou ces options.") from exc
     if error:
         raise HTTPException(422, error)
@@ -409,7 +409,7 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
                 raise HTTPException(409, "Configurez d'abord la tâche.")
             metadata = isolated(work.encoding_assistant_metadata, session.path, limit,
                                 session.target, session.task, body.options.model_dump(),
-                                body.choices, body.features,
+                                body.model_dump()["choices"], body.features,
                                 session.final_reservation if session.protected else None, limits=limits)[0]
             return recommend(metadata, session.task)
 
@@ -417,7 +417,7 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
     def selection_preview(body: AnalysisRequest):
         with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
             return isolated(work.selection_preview, session.path, limit, session.target, session.task,
-                            body.options.model_dump(), body.choices,
+                            body.options.model_dump(), body.model_dump()["choices"],
                             session.final_reservation if session.protected else None, limits=limits)[0]
 
     @app.get("/api/capabilities")

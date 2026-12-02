@@ -235,7 +235,7 @@ def adjusted_p_values(p_values):
     return corrected
 
 
-def association(x, y, x_numeric, y_numeric, *, kendall=True):
+def association(x, y, x_numeric, y_numeric, *, kendall=True, include_contingency=False):
     pairs = pd.DataFrame({"x": x.reset_index(drop=True), "y": y.reset_index(drop=True)}).dropna()
     if x_numeric:
         pairs["x"] = pd.to_numeric(pairs["x"], errors="coerce")
@@ -279,7 +279,7 @@ def association(x, y, x_numeric, y_numeric, *, kendall=True):
         table = pd.crosstab(x.astype(str), y.astype(str))
         if min(table.shape) < 2:
             return result
-        statistic, p, _, expected = stats.chi2_contingency(table, correction=False)
+        statistic, p, degrees_of_freedom, expected = stats.chi2_contingency(table, correction=False)
         if (expected < 1).any() or (expected < 5).mean() > .2:
             if table.shape != (2, 2):
                 note = ("Cardinalité trop élevée pour un test d'association."
@@ -292,6 +292,17 @@ def association(x, y, x_numeric, y_numeric, *, kendall=True):
             primary = "khi_deux"
         tests[primary] = {"effet": float(np.sqrt(statistic / (n * (min(table.shape) - 1)))),
                           "statistique": float(statistic), "p": float(p)}
+        tests[primary]["degrees_of_freedom"] = int(degrees_of_freedom)
+        if include_contingency and table.size <= 1600:
+            tests[primary]["contingency"] = {
+                "rows": [str(value) for value in table.index],
+                "columns": [str(value) for value in table.columns],
+                "observed": table.to_numpy().tolist(),
+                "expected": expected.tolist(),
+            }
+        tests[primary]["expected_below_5_fraction"] = float((expected < 5).mean())
+        if primary == "fisher":
+            tests[primary]["note"] = "Effectifs théoriques faibles : p-value du test exact de Fisher (2×2)."
     result["p_primaire"] = tests[primary]["p"]
     result["effet_primaire"] = tests[primary]["effet"]
     return result

@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, validateResponse } from "./api";
 import type { Capabilities, FinalPartition, FinalResult, NestedResult } from "./api";
-import { buildNestedRequest, finalResultMatchesReservation, NestedEvaluationPanel, NestedResults } from "./NestedEvaluation";
+import { buildNestedRequest, finalInvalidationMessage, finalResultMatchesReservation, NestedEvaluationPanel, NestedResults } from "./NestedEvaluation";
 
 const catalog: Capabilities = {
   defaults: {}, formats: [], options: { properties: { selection_method: { title: "Sélection", enum: ["auto", "kbest", "chi2", "rfecv", "percentile"] } } },
@@ -27,8 +27,14 @@ describe("Nested CV contract", () => {
       target="target" task="classification" options={{}} busy={false} onTaskChange={() => {}} />);
     expect(html).toContain("Test final non évalué");
     expect(html).toContain("Enregistrer les métriques dans MLflow (facultatif)");
+    expect(html).toContain('<option value="group">Groupée</option>');
     expect(html).toContain('type="checkbox"');
     expect(html).not.toContain("Test final</th>");
+  });
+  it("explains reservation reuse and the one-shot consequence after changes", () => {
+    expect(finalInvalidationMessage(false, true, true)).toContain("réservation du test final reste valide");
+    expect(finalInvalidationMessage(false, false, false)).toContain("Réservez le test final");
+    expect(finalInvalidationMessage(true, true, true)).toContain("ne peut pas être recalculé");
   });
   it("accepts only a completed final result for the current reservation", () => {
     const reservation = { dataset_fingerprint: "a", protocol_fingerprint: "p",

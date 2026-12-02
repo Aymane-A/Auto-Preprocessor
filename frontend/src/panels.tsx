@@ -70,7 +70,7 @@ export function ImportPanel({ dataset, config, busy, protectedMode = false,
             <div className="segment">
               <label><input type="radio" name="mode" checked={config.mode === "supervised"}
                 onChange={() => onChange({ ...config, mode: "supervised" })} /> Supervisé</label>
-              <label><input type="radio" name="mode" checked={config.mode === "unsupervised"}
+              <label><input type="radio" name="mode" checked={config.mode === "unsupervised"} disabled={!!dataset?.protected}
                 onChange={() => onChange({ ...config, mode: "unsupervised" })} /> Non supervisé</label>
             </div>
             {config.mode === "supervised" && <>
@@ -86,6 +86,7 @@ export function ImportPanel({ dataset, config, busy, protectedMode = false,
                   <option value="regression">Régression</option>
                 </select>
               </label>
+              {dataset?.protected && config.task === "auto" && <p className="notice" role="status">Choisissez explicitement « Classification » ou « Régression » avant de réserver le test final. Le mode protégé masque les lignes nécessaires à la détection automatique.</p>}
             </>}
             {dataset?.protected && <div className="advanced-grid" aria-label="Réservation du test final">
               <p className="muted">La réservation est créée après validation de la cible et de la tâche, avant toute analyse. Aperçu brut masqué.</p>
@@ -101,7 +102,7 @@ export function ImportPanel({ dataset, config, busy, protectedMode = false,
               {finalDraft.split === "time" && <label className="field">Gap temporel (lignes)<input type="number" min={0} max={1000} required value={finalDraft.gap}
                 onChange={event => onFinalDraftChange({ ...finalDraft, gap: event.target.valueAsNumber })} /></label>}
             </div>}
-            <button className="primary" type="submit">Valider et explorer</button>
+            <button className="primary" type="submit" disabled={!!dataset?.protected && (config.mode !== "supervised" || config.task === "auto")}>Valider et explorer</button>
           </fieldset>
         </form>
       </section>
@@ -187,12 +188,30 @@ export function EdaPanel({ eda, feature, featureError = "", busy, onFeature }: {
     </div>
     {eda.sample_note && <p className="muted">{eda.sample_note}</p>}
     <Heatmap matrix={eda[matrix]} title={matrix === "pearson" ? "Corrélation de Pearson" : "V de Cramér" + (eda.cramers_v.max_categories === undefined ? "" : ` · modalités limitées à ${eda.cramers_v.max_categories}`)} />
+    {matrix === "cramers_v" && <p className="muted">V de Cramér mesure la force d’association entre catégories. Le test du khi-deux examine les preuves statistiques d’association avec la cible ; il est détaillé ci-dessous lorsque ses effectifs théoriques sont suffisants.</p>}
     {!!eda.target_relations.length && <section className="panel">
       <h2>Relations avec la cible</h2>
       <p className="muted">Effets classés par mesure · échantillon de {display(eda.relation_sample_size)} lignes</p>
       <DataTable rows={[...ranked, ...eda.target_relations.filter(row => row.effect === null)].map(row =>
         ({ Feature: row.column, Mesure: row.method, Effet: row.effect, "p-value": row.p_value ?? null, "q-value BH": row.q_value ?? null, Effectif: row.sample_size, Note: row.note }))} />
       <details><summary>Tous les tests de relation à la cible</summary><DataTable rows={eda.target_relations.map(row => ({ Variable: row.column, Tests: JSON.stringify(row.tests) }))} /></details>
+      {eda.target_relations.some(row => row.tests?.khi_deux || row.tests?.fisher) && <section aria-label="Tests d’association catégorielle avec la cible">
+        <h3>Tests d’association catégorielle avec la cible</h3>
+        <p className="muted">Calculés sur l’échantillon de relations indiqué ci-dessus. La p-value ne mesure pas la force de l’association ; le V de Cramér la décrit.</p>
+        {eda.target_relations.filter(row => row.tests?.khi_deux || row.tests?.fisher).map(row => {
+          const test = row.tests?.khi_deux ?? row.tests?.fisher;
+          const table = test?.contingency;
+          return <details key={row.column}><summary>{row.column} · {row.tests?.fisher ? "Fisher (2 × 2)" : "Khi-deux"} · p = {display(test?.p ?? null)}</summary>
+            <p>{row.tests?.fisher ? "χ² descriptif utilisé pour le V de Cramér" : "Statistique χ²"} : {display(test?.statistique ?? null)}
+              {!row.tests?.fisher && <> · degrés de liberté : {test?.degrees_of_freedom ?? "indisponibles"}</>} · V de Cramér : {display(test?.effet ?? null)}.
+              {row.tests?.fisher && " La p-value affichée provient du test exact de Fisher."}</p>
+            <p>Part des fréquences attendues inférieures à 5 : {test?.expected_below_5_fraction === undefined ? "indisponible" : percentDisplay(test.expected_below_5_fraction * 100) + " %"}.</p>
+            {test?.note && <p className="notice">{test.note}</p>}
+            {table && <div className="chi-tables"><div><h4>Effectifs observés</h4><DataTable rows={table.rows.map((name, index) => ({ Modalité: name, ...Object.fromEntries(table.columns.map((column, col) => [column, table.observed[index]?.[col] ?? null])) }))} /></div>
+              <div><h4>Effectifs théoriques</h4><DataTable rows={table.rows.map((name, index) => ({ Modalité: name, ...Object.fromEntries(table.columns.map((column, col) => [column, table.expected[index]?.[col] ?? null])) }))} /></div></div>}
+          </details>;
+        })}
+      </section>}
     </section>}
   </>;
 }

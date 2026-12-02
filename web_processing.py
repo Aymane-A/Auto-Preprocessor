@@ -540,7 +540,8 @@ def dataset_eda(frame, target, task):
         for name in frame.columns:
             if name == target or name in identifier_columns:
                 continue
-            evidence = association(sample[name], sample[target], name in numeric, regression, kendall=True)
+            evidence = association(sample[name], sample[target], name in numeric, regression,
+                                   kendall=True, include_contingency=True)
             primary = next(iter(evidence["tests"]), None)
             method = {"spearman": "Spearman", "kruskal": "Kruskal · ε²", "khi_deux": "V de Cramér",
                       "fisher": "V de Cramér · Fisher"}.get(primary)
@@ -759,6 +760,33 @@ def selection_preview(path, limit, target, task, options=None, choices=None, res
             if set(opts.engine_options[key]) - set(names.columns):
                 raise InputError("La sélection manuelle contient une colonne source inconnue, brute ou la cible.")
             opts.engine_options[key] = [name_map[name] for name in opts.engine_options[key]]
+    if not len(names.columns):
+        if opts.engine_options.get("feature_engineering", {}).get("operations"):
+            raise InputError("La création de variables exige au moins une colonne traitée ; retirez le choix brut des entrées concernées.")
+        if target:
+            result = fit_target_only(active, target, opts)
+            exported, _, _ = export_frame(frame, result.X_train, passthrough,
+                                          result.y_train, target, result.y_train_original)
+            warnings = result.notes
+        else:
+            if len(frame) < 2:
+                raise InputError("Le découpage nécessite au moins deux lignes.")
+            train, _ = train_test_split(frame, test_size=opts.test_size_pct / 100,
+                                       random_state=opts.random_state)
+            exported = train.copy()
+            warnings = []
+        selected = [name for name in exported if name not in
+                    ({target, f"{target}_original"} if target else set())]
+        return json_safe({"status": "estimated_train_fit", "original": [name for name in frame if name != target],
+                          "selected": selected, "rejected": [], "encoded_count": 0,
+                          "selected_count": len(selected), "output_count": len(exported.columns),
+                          "target_included": bool(target), "expected_rows": len(exported),
+                          "method": opts.engine_options.get("selection_method", "auto"),
+                          "warnings": warnings, "details": None,
+                          "feature_sources": {name: name for name in selected},
+                          "feature_engineering": {"recipe": {"version": 1, "operations": []},
+                                                  "generated": [], "output_schema": [], "sample": []},
+                          "note": "Aperçu estimé sur le train du découpage demandé ; l'exécution finale réajustera le pipeline."})
     result = run_preprocessing(active, target, opts, analysis_result=analysis)
     prep = result.prep
     exported, _, renamed = export_frame(frame, result.X_train, passthrough,

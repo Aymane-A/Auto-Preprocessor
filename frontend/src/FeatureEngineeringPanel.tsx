@@ -1,9 +1,29 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type { Choices, FeatureEngineeringOptions, FeatureOperation, Options, SelectionPreview } from "./api";
+import type { Choices, Feature, FeatureEngineeringOptions, FeatureOperation, Options, Recommendation, SelectionPreview } from "./api";
 
 type Props = { columns: string[]; sessionId: string; datasetFingerprint?: string; options: Options;
-  choices: Choices; busy: boolean; onApply: (next: Options) => void };
+  choices: Choices; rows: Recommendation[]; features?: Feature[]; busy: boolean; onApply: (next: Options) => void };
+
+export function featureEngineeringUnavailable(name: string, rows: Recommendation[], features: Feature[], choices: Choices): string | null {
+  const row = rows.find(item => item.column === name);
+  const feature = features.find(item => item.column === name);
+  if (!row || row.is_target) return "Diagnostic de variable indisponible ou cible.";
+  if (row.type === "DROP_ID" || feature?.detected_type === "ID_LIKE" || row.diagnostics?.alerte_identifiant === true)
+    return "Identifiant : ne convient pas comme entrée numérique.";
+  if (row.diagnostics?.fuite_suspectee === true) return "Fuite de cible signalée par le moteur.";
+  if (row.action === "DROP") return "Variable exclue par la recommandation du moteur.";
+  const choice = choices[name];
+  if (choice === "none" || typeof choice === "object" && choice?.type?.action === "DROP")
+    return "Variable exclue du pipeline configuré.";
+  if (!row.type.startsWith("NUMERIC") && feature?.type !== "numérique")
+    return "Type non numérique : configurez cette variable dans Pipeline.";
+  return null;
+}
+
+export function eligibleFeatureEngineeringColumns(columns: string[], rows: Recommendation[], features: Feature[], choices: Choices): string[] {
+  return columns.filter(name => featureEngineeringUnavailable(name, rows, features, choices) === null);
+}
 
 function configured(value: unknown): FeatureEngineeringOptions {
   if (value && typeof value === "object" && Array.isArray((value as FeatureEngineeringOptions).operations))
@@ -11,11 +31,12 @@ function configured(value: unknown): FeatureEngineeringOptions {
   return { version: 1, operations: [] };
 }
 
-export function FeatureEngineeringPanel({ columns, sessionId, datasetFingerprint, options, choices, busy, onApply }: Props) {
+export function FeatureEngineeringPanel({ columns, rows, features = [], sessionId, datasetFingerprint, options, choices, busy, onApply }: Props) {
+  const eligible = eligibleFeatureEngineeringColumns(columns, rows, features, choices);
   const [draft, setDraft] = useState<FeatureEngineeringOptions>(() => configured(options.feature_engineering));
   const [kind, setKind] = useState<Exclude<FeatureOperation["kind"], "group_aggregation">>("numeric_bin");
-  const [first, setFirst] = useState(columns[0] ?? "");
-  const [second, setSecond] = useState(columns[1] ?? "");
+  const [first, setFirst] = useState(eligible[0] ?? "");
+  const [second, setSecond] = useState(eligible[1] ?? eligible[0] ?? "");
   const [output, setOutput] = useState("");
   const [strategy, setStrategy] = useState("quantile");
   const [bins, setBins] = useState(4);
@@ -24,15 +45,26 @@ export function FeatureEngineeringPanel({ columns, sessionId, datasetFingerprint
   const [preview, setPreview] = useState<SelectionPreview["feature_engineering"]>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const previewGeneration = useRef(0);
+  useEffect(() => {
+    if (!eligible.includes(first)) { setFirst(eligible[0] ?? ""); setReviewing(false); }
+    if (!eligible.includes(second)) { setSecond(eligible[1] ?? eligible[0] ?? ""); setReviewing(false); }
+  }, [eligible.join("\u0000"), first, second]);
 
   function add() {
     previewGeneration.current++;
     setError(""); setPreview(undefined);
-    if (!first || !output.trim() || (kind !== "numeric_bin" && !second)) {
+    if (!first || !eligible.includes(first) || !output.trim() || (kind !== "numeric_bin" && (!second || !eligible.includes(second)))) {
       setError("Choisissez les colonnes source et un nom de sortie."); return;
     }
     const name = output.trim();
+    if (["__synthetic__", "row_index", "source_position"].includes(name)) {
+      setError("Ce nom de sortie est réservé au suivi des lignes."); return;
+    }
+    if (kind === "interaction" && first === second) {
+      setError("Choisissez deux variables distinctes pour une interaction."); return;
+    }
     if (columns.includes(name) || draft.operations.some(op => op.output === name)) {
       setError("Le nom de sortie existe déjà."); return;
     }
@@ -58,7 +90,7 @@ export function FeatureEngineeringPanel({ columns, sessionId, datasetFingerprint
       output: name, params };
     const next = { ...draft, operations: [...draft.operations, op] };
     setDraft(next); onApply({ ...options, feature_engineering: next });
-    setOutput("");
+    setOutput(""); setReviewing(false);
   }
 
   async function showPreview() {
@@ -75,15 +107,21 @@ export function FeatureEngineeringPanel({ columns, sessionId, datasetFingerprint
 
   return <section className="panel" aria-labelledby="fe-title">
     <h2 id="fe-title">Feature Engineering</h2>
-    <p className="muted">Les entrées sont les colonnes numériques après prétraitement. Les dates, textes et catégories rares utilisent les choix par variable de l’étape Pipeline.</p>
+    <p className="muted">Créez une variable à partir de colonnes numériques après prétraitement. Les dates, textes et catégories utilisent les choix de l’étape Pipeline. Les paramètres de quantiles et de largeur uniforme sont appris sur le train.</p>
+    {!eligible.length && <p className="notice">Aucune variable numérique éligible. Les identifiants, la cible et les variables exclues ne sont pas proposés. Vérifiez les diagnostics dans Recommandations ou configurez les types dans Pipeline.</p>}
+    {columns.some(name => !eligible.includes(name)) && <details><summary>Pourquoi certaines variables sont indisponibles ?</summary><ul>
+      {columns.filter(name => !eligible.includes(name)).map(name => <li key={name}>{name} : {featureEngineeringUnavailable(name, rows, features, choices)}</li>)}
+    </ul></details>}
     <div className="fe-controls">
-      <label>Opération <select value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
+      <label>Quelle variable souhaitez-vous utiliser ? <select value={first} onChange={event => { setFirst(event.target.value); setReviewing(false); }}>
+        {!eligible.length && <option value="">Aucune variable éligible</option>}
+        {eligible.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
+      <label>Que souhaitez-vous faire avec cette variable ? <select value={kind} onChange={event => { setKind(event.target.value as typeof kind); setReviewing(false); }}>
         <option value="numeric_bin">Classes numériques</option><option value="arithmetic">Arithmétique</option>
         <option value="interaction">Interaction produit</option></select></label>
-      <label>Première colonne <select value={first} onChange={event => setFirst(event.target.value)}>
-        {columns.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
+      <p className="fe-guidance">{kind === "numeric_bin" ? "Regrouper les valeurs en classes. Les quantiles visent des effectifs comparables ; la largeur uniforme partage l’étendue en intervalles égaux. Les bornes fixes utilisent vos seuils." : kind === "interaction" ? "Multiplier deux variables numériques pour représenter leur interaction." : "Combiner deux variables numériques par un calcul. Vérifiez leur échelle et le sens du résultat."}</p>
       {kind !== "numeric_bin" && <label>Deuxième colonne <select value={second} onChange={event => setSecond(event.target.value)}>
-        {columns.map(name => <option key={name} value={name}>{name}</option>)}</select></label>}
+        {eligible.map(name => <option key={name} value={name}>{name}</option>)}</select></label>}
       {kind === "numeric_bin" ? <><label>Stratégie <select value={strategy} onChange={event => setStrategy(event.target.value)}>
         <option value="quantile">Quantiles du train</option><option value="uniform">Largeur uniforme du train</option>
         <option value="fixed">Bornes fixes</option></select></label>
@@ -93,8 +131,15 @@ export function FeatureEngineeringPanel({ columns, sessionId, datasetFingerprint
           <option value="add">Addition</option><option value="subtract">Soustraction</option>
           <option value="multiply">Multiplication</option><option value="divide">Division, zéro si dénominateur nul</option></select></label>}
       <label>Nom de sortie <input value={output} onChange={event => setOutput(event.target.value)} maxLength={80} /></label>
-      <button type="button" disabled={busy} onClick={add}>Ajouter la variable</button>
+      <button type="button" disabled={busy || !first || !output.trim() || kind === "interaction" && first === second} onClick={() => setReviewing(true)}>Vérifier le choix</button>
     </div>
+    {reviewing && <div className="fe-review" role="group" aria-label="Vérification de la nouvelle variable">
+      <h3>Vérifiez avant d’ajouter</h3>
+      <p>Source : {first}{kind !== "numeric_bin" ? ` et ${second}` : ""}. Opération : {kind === "numeric_bin" ? "classes numériques" : kind === "interaction" ? "produit" : "arithmétique"}. Sortie : {output.trim()}.</p>
+      {kind === "numeric_bin" && <p>Stratégie : {strategy === "quantile" ? "quantiles du train" : strategy === "uniform" ? "largeur uniforme du train" : `bornes fixes (${edges})`}{strategy !== "fixed" ? ` · ${bins} classes` : ""}.</p>}
+      <button type="button" disabled={busy} onClick={add}>Ajouter la variable</button>
+      <button type="button" onClick={() => setReviewing(false)}>Modifier</button>
+    </div>}
     {draft.operations.length > 0 && <ul>{draft.operations.map(op => <li key={op.id}>{op.output} · {op.kind} · {op.inputs.join(" × ")}
       <button type="button" disabled={busy} onClick={() => { previewGeneration.current++; const next = { ...draft,
         operations: draft.operations.filter(item => item.id !== op.id) }; setDraft(next);

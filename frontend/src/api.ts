@@ -14,13 +14,15 @@ export type Capabilities = { defaults: Options; options: { properties: Record<st
   evaluation?: { properties: { family: OptionField; folds: OptionField } };
   nested_evaluation?: { properties: Record<string, OptionField> } };
 export type EvaluationResult = { family: string; scoring: string; folds: number; results: { scaler: string; mean: number; std: number; scores: number[] }[];
+  tracking?: TrackingStatus;
   model_params?: Record<string, string | number>;
   contract?: { dataset_fingerprint: string; configuration_fingerprint: string; protocol_version: number } };
 export function buildEvaluationRequest(sessionId: string, datasetFingerprint: string | undefined, options: Options,
                                        family: string, folds: number, timeColumn: string,
-                                       modelParams: Record<string, string | number> = {}) {
+                                       modelParams: Record<string, string | number> = {}, tracking?: TrackingOptions) {
   return { session_id: sessionId, ...(datasetFingerprint ? { dataset_fingerprint: datasetFingerprint } : {}),
-    options, family, folds, time_column: timeColumn || null, model_params: family === "knn" ? modelParams : {} };
+    options, family, folds, time_column: timeColumn || null, model_params: family === "knn" ? modelParams : {},
+    ...(tracking ? { tracking } : {}) };
 }
 export type NestedRequest = { session_id: string; dataset_fingerprint?: string; options: Options; family: string; outer_folds: number; inner_folds: number;
   tracking?: TrackingOptions;
@@ -79,7 +81,9 @@ export type Eda = {
   shape: Shape; features: Feature[]; missing_pct: number; duplicate_count: number; duplicate_examples: Row[];
   pearson: Matrix; cramers_v: Matrix; relation_sample_size: number; sample_note?: string;
   target_relations: { column: string; method: string | null; effect: number | null; sample_size: number; note: string | null;
-    p_value?: number | string | null; q_value?: number | string | null; tests?: Record<string, unknown> }[];
+    p_value?: number | string | null; q_value?: number | string | null; tests?: Record<string, { effet?: number; statistique?: number;
+      p?: number; degrees_of_freedom?: number; expected_below_5_fraction?: number; note?: string;
+      contingency?: { rows: string[]; columns: string[]; observed: number[][]; expected: number[][] } }> }[];
 };
 export type Imbalance = { counts: Record<string, number>; minority_ratio: number | null; imbalance_ratio: number | null; level: string | null };
 export type Recommendation = {

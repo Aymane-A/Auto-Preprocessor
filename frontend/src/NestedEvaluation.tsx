@@ -1,7 +1,7 @@
 /** Independent outer evaluation, separate from the exploratory /evaluate panel. */
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { api, requireDatasetMatch } from "./api";
+import { api, ApiError, requireDatasetMatch } from "./api";
 import type { Capabilities, FinalPartition, FinalPartitionRequest, FinalResult, NestedRequest, NestedResult, Options, Row } from "./api";
 import { DataTable } from "./components";
 import { KnnFields, defaultKnnModel, validateKnnSettings } from "./KnnSettings";
@@ -102,6 +102,13 @@ export function finalResultMatchesReservation(result: FinalResult, reservation: 
     && result.predictions.length === result.final_test_row_count;
 }
 
+export function finalInvalidationMessage(evaluated: boolean, reservationValid: boolean, protectedReservation: boolean): string {
+  if (evaluated) return "Les réglages ont changé après le calcul officiel : ce résultat ne décrit plus la configuration affichée. Le test final de cette session a déjà été utilisé et ne peut pas être recalculé. Importez le fichier dans une nouvelle session protégée, réservez un nouveau test, puis évaluez la nouvelle configuration.";
+  if (reservationValid) return "Les réglages du modèle ont changé : les résultats précédents ne décrivent plus cette configuration. La réservation du test final reste valide ; relancez la Nested CV sur le développement, puis calculez le test final une fois.";
+  if (protectedReservation) return "Les réglages ont changé et la réservation protégée doit être vérifiée. Revenez à l’import protégé pour confirmer le protocole avant toute évaluation finale.";
+  return "Les réglages ont changé : les résultats précédents ne décrivent plus cette configuration. Réservez le test final avec ce protocole, puis relancez la Nested CV sur le développement avant le calcul final.";
+}
+
 export function NestedResults({ result, selectionMethod, family, request }: { result: NestedResult; selectionMethod: string; family: string; request?: NestedRequest | null }) {
   const summaryRows: Row[] = Object.entries(result.outer_summary).map(([key, item]) => ({
     Métrique: metricLabel[key] ?? key, Moyenne: score(item.mean), "Écart-type": score(item.std), Plis: item.folds,
@@ -176,6 +183,7 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
   const [result, setResult] = useState<NestedResult | null>(null);
   const [reservation, setReservation] = useState<FinalPartition | null>(initialReservation ?? null);
   const [finalResult, setFinalResult] = useState<FinalResult | null>(null);
+  const [finalConsumed, setFinalConsumed] = useState(false);
   const [finalMessage, setFinalMessage] = useState(initialReservation ? "Test final réservé à l'import ; métriques finales indisponibles." : "Test final non évalué.");
   const [holdoutPercent, setHoldoutPercent] = useState(reservedProtocol ? reservedProtocol.holdout_fraction * 100 : 10);
   const [timeGapRows, setTimeGapRows] = useState(reservedProtocol?.time_gap_rows ?? 0);
@@ -185,11 +193,23 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
   const [trackInMlflow, setTrackInMlflow] = useState(false);
   const [experimentName, setExperimentName] = useState("AutoPrépa");
   const requestVersion = useRef(0);
+  const initialized = useRef(false);
   useEffect(() => {
     requestVersion.current += 1;
     setResult(null); setLastRequest(null); setReservation(initialReservation ?? null); setFinalResult(null);
-    setFinalMessage(initialReservation ? "Test final réservé à l'import ; métriques finales indisponibles." : "Configuration modifiée : résultat final invalidé."); setError(""); setLoading(false);
+    if (initialized.current) setFinalMessage(finalInvalidationMessage(finalConsumed, !!initialReservation, !!reservedProtocol));
+    initialized.current = true; setError(""); setLoading(false);
   }, [sessionId, datasetFingerprint, target, task, options, initialReservation, reservedProtocol]);
+  useEffect(() => {
+    let cancelled = false;
+    api<FinalResult>(`/final-result/${encodeURIComponent(sessionId)}`).then(stored => {
+      if (cancelled || stored.status !== "completed" || stored.dataset_fingerprint !== datasetFingerprint) return;
+      setFinalConsumed(true);
+      setFinalMessage("Un résultat final officiel existe déjà pour cette session. Il reste enregistré, mais ne doit pas être réutilisé pour une autre configuration. Pour un nouveau calcul, importez le fichier dans une nouvelle session protégée et réservez un nouveau test.");
+    }).catch(reason => { if (!cancelled && !(reason instanceof ApiError && reason.status === 404))
+      setError(reason instanceof Error ? reason.message : "Vérification du test final indisponible."); });
+    return () => { cancelled = true; };
+  }, [sessionId, datasetFingerprint]);
   useEffect(() => () => { requestVersion.current += 1; }, []);
   useEffect(() => {
     let cancelled = false;
@@ -206,7 +226,9 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
   const methods = catalog?.options.properties.selection_method?.enum ?? [];
   const scaleChoices = fields?.scalers?.items?.enum ?? [];
   const invalidate = () => { requestVersion.current += 1; setResult(null); setLastRequest(null);
-    setReservation(reservedProtocol ? initialReservation ?? null : null); setFinalResult(null); setFinalMessage("Configuration modifiée : résultat final invalidé.");
+    const validReservation = !!reservedProtocol && !!initialReservation;
+    setReservation(validReservation ? initialReservation ?? null : null); setFinalResult(null);
+    setFinalMessage(finalInvalidationMessage(finalConsumed, validReservation, !!reservedProtocol));
     setError(""); setLoading(false); };
   const draftRequest = () => {
     if (!catalog) throw new Error("Catalogue indisponible.");
@@ -249,7 +271,7 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
     finally { if (requestVersion.current === version) setLoading(false); }
   }
   async function reserveFinal() {
-    if (loading || busy) return;
+    if (loading || busy || finalConsumed) return;
     let request: NestedRequest;
     let protocol: FinalPartitionRequest;
     try { request = draftRequest(); protocol = finalProtocol(); }
@@ -269,7 +291,7 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
     } } finally { if (requestVersion.current === version) setLoading(false); }
   }
   async function runFinal() {
-    if (loading || busy || !reservation) return;
+    if (loading || busy || !reservation || finalConsumed) return;
     let request: NestedRequest;
     let protocol: FinalPartitionRequest;
     try { request = { ...draftRequest(), tracking: { enabled: trackInMlflow, experiment_name: experimentName } }; protocol = finalProtocol(); }
@@ -281,7 +303,7 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
       requireDatasetMatch(datasetFingerprint, response.dataset_fingerprint);
       if (!finalResultMatchesReservation(response, reservation, datasetFingerprint))
         throw new Error("Le résultat final ne correspond plus à la réservation. Réservez à nouveau.");
-      if (requestVersion.current === version) { setFinalResult(response); setFinalMessage("Évaluation finale calculée."); }
+      if (requestVersion.current === version) { setFinalConsumed(true); setFinalResult(response); setFinalMessage("Évaluation finale calculée. Ce test est utilisé une seule fois dans cette session."); }
     } catch (reason) { if (requestVersion.current === version) {
       setFinalMessage("Test final non évalué."); setError(reason instanceof Error ? reason.message : "Évaluation finale impossible.");
     } } finally { if (requestVersion.current === version) setLoading(false); }
@@ -325,6 +347,7 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
           {task === "classification" && <option value="stratified">Stratifiée</option>}
           {task === "regression" && <option value="kfold">KFold</option>}
           <option value="group">Groupée</option><option value="time">Temporelle</option></select></label>
+        <p className="muted">Validation groupée : choisissez « Groupée » puis une colonne de groupe. Toutes les lignes d’un même groupe restent dans le même pli ; cette colonne est exclue des variables du modèle.</p>
         {(split === "group" || split === "time") && <label className="field">{split === "group" ? "Colonne de groupe" : "Colonne temporelle"}
           <select aria-label={split === "group" ? "Colonne de groupe" : "Colonne temporelle"} required value={splitColumn} disabled={!!reservedProtocol} onChange={event => { invalidate(); setSplitColumn(event.target.value); }}>
             <option value="">Choisir une colonne</option>{columns.filter(name => name !== target).map(name => <option key={name}>{name}</option>)}</select></label>}
@@ -360,9 +383,9 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
       {!reservedProtocol && <p className="notice">Une exploration antérieure du fichier entier peut avoir influencé vos choix. Réimportez le fichier en mode protégé pour une étude aveugle.</p>}
       {!reservedProtocol && <label className="field">Part du test final (%)<input type="number" min={1} max={49} value={holdoutPercent}
         onChange={event => { invalidate(); setHoldoutPercent(event.target.valueAsNumber); }} /></label>}
-      {!reservedProtocol && <button type="button" disabled={busy || loading || !catalog || !!finalResult} onClick={() => void reserveFinal()}>Réserver le test final</button>}
+      {!reservedProtocol && <button type="button" disabled={busy || loading || !catalog || !!finalResult || finalConsumed} onClick={() => void reserveFinal()}>Réserver le test final</button>}
       {reservation && <><p className="muted">Réservation : {reservation.development_positions.length} lignes de développement · {reservation.final_test_positions.length} lignes de test · {reservation.embargo_positions?.length ?? 0} lignes de gap.</p>
-        <button type="button" disabled={busy || loading || !!finalResult} onClick={() => void runFinal()}>Calculer une fois sur le test final</button></>}
+        <button type="button" disabled={busy || loading || !!finalResult || finalConsumed} onClick={() => void runFinal()}>Calculer une fois sur le test final</button></>}
       <p role="status">{finalMessage}</p>
       {finalResult && <><p>Résultat final calculé : {finalResult.family} · {finalResult.split} · {finalResult.final_test_row_count} lignes de test.</p>
         {finalResult.tracking && finalResult.tracking.status !== "disabled" && <p role="status">Suivi MLflow : {finalResult.tracking.message}{finalResult.tracking.run_id ? ` (${finalResult.tracking.run_id})` : ""}</p>}

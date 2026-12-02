@@ -1966,7 +1966,9 @@ class App:
                 try:
                     export_preview_png(preview, path)
                 except Exception as exc:
-                    self.messagebox.showerror("Export impossible", str(exc))
+                    self.messagebox.showerror("Export impossible",
+                        "Impossible d'écrire ce PNG. Choisissez un autre emplacement ou vérifiez les droits d'accès.\n\n"
+                        f"{exc}")
         ttk.Button(win, text="Enregistrer le graphique (PNG)", command=save_png).pack(pady=(0, 8))
 
     def _import_analysis_choices(self) -> None:

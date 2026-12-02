@@ -79,12 +79,15 @@ export function AdvancedSettings({ options, busy, onApply, onImport }: { options
 
 export function EvaluationPanel({ columns, supervised, task, busy, result, onEvaluate }: {
   columns: string[]; supervised: boolean; task: string; busy: boolean; result: EvaluationResult | null;
-  onEvaluate: (family: string, folds: number, timeColumn: string, modelParams: Record<string, string | number>) => void;
+  onEvaluate: (family: string, folds: number, timeColumn: string, modelParams: Record<string, string | number>,
+    tracking: { enabled: boolean; experiment_name: string }) => void;
 }) {
   const [family, setFamily] = useState("linear");
   const [knn, setKnn] = useState({ ...defaultKnnModel });
   const [folds, setFolds] = useState(3);
   const [time, setTime] = useState("");
+  const [trackInMlflow, setTrackInMlflow] = useState(false);
+  const [experimentName, setExperimentName] = useState("AutoPrépa");
   const [catalog, setCatalog] = useState<Capabilities | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -105,14 +108,16 @@ export function EvaluationPanel({ columns, supervised, task, busy, result, onEva
     && ["uniform", "distance"].includes(String(result.model_params.weights))
     ? result.model_params : null;
   return <section className="panel"><details><summary>Validation croisée des mises à l’échelle</summary>
-    <p>Cet essai fixe les règles globales pour comparer uniquement l’échelle et réajuste le préprocesseur dans chaque pli. Entre 20 et 5 000 cibles renseignées sont nécessaires. Une évaluation indépendante reste nécessaire pour mesurer le choix retenu.</p>
+    <p>Cet essai compare les mises à l’échelle avec le même modèle et les mêmes règles globales. Le prétraitement est réajusté dans chaque pli ; le tableau affiche le score de chaque pli, la moyenne et l’écart-type. Entre 20 et 5 000 cibles renseignées sont nécessaires. Une évaluation indépendante reste nécessaire pour mesurer le choix retenu.</p>
+    <p className="muted">Ce comparateur propose un découpage aléatoire ou temporel. Le découpage par groupes se configure dans la Nested CV ci-dessous.</p>
     {!supervised ? <p className="muted">Choisissez une cible pour réaliser une évaluation prédictive.</p> :
       <form onSubmit={event => {
         event.preventDefault();
         try {
           if (family === "knn") validateKnnSettings(knn);
           setError("");
-          onEvaluate(family, folds, time, family === "knn" ? knn : {});
+          onEvaluate(family, folds, time, family === "knn" ? knn : {},
+            { enabled: trackInMlflow, experiment_name: experimentName });
         } catch (reason) { setError(reason instanceof Error ? reason.message : "Réglages KNN invalides."); }
       }}><fieldset disabled={busy || !evaluation}>
         <div className="advanced-grid"><label className="field">Modèle de validation<select aria-label="Modèle de validation" value={family} onChange={event => setFamily(event.target.value)}>
@@ -125,11 +130,14 @@ export function EvaluationPanel({ columns, supervised, task, busy, result, onEva
           <p className="muted">{task === "regression" ? "Le modèle estime une valeur numérique." : task === "classification" ? "Le modèle prédit une classe." : "Le type de cible détermine la classification ou la régression."} Les trois réglages s’appliquent à chaque pli.</p>
           <KnnFields prefix="Comparaison KNN" value={knn} onChange={setKnn} />
         </fieldset>}
-        <button type="submit">Comparer par validation croisée</button>
+        <div className="cv-actions"><label className="cv-tracking"><input type="checkbox" checked={trackInMlflow} onChange={event => setTrackInMlflow(event.target.checked)} /> <span>Enregistrer les métriques dans MLflow (facultatif)</span></label>
+          <button type="submit">Comparer par validation croisée</button></div>
+        {trackInMlflow && <label className="field">Expérience MLflow<input maxLength={80} value={experimentName} onChange={event => setExperimentName(event.target.value)} /></label>}
       </fieldset></form>}
     {error && <p role="alert">{error}</p>}
     {!catalog && <button disabled={busy} onClick={() => setRetry(value => value + 1)}>Recharger les modèles disponibles</button>}
     {result && <><p>Modèle évalué · {result.family}</p>
+      {result.tracking && result.tracking.status !== "disabled" && <p role="status">Suivi MLflow : {result.tracking.message}{result.tracking.run_id ? ` (${result.tracking.run_id})` : ""}</p>}
       {result.family === "knn" && <p>Réglages utilisés · {usedKnn
         ? `${usedKnn.n_neighbors} voisins · ${usedKnn.metric === "manhattan" ? "Manhattan" : "Euclidienne"} · ${usedKnn.weights === "distance" ? "selon la distance" : "uniforme"}`
         : "indisponibles"}</p>}

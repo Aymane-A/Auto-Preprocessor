@@ -5,6 +5,7 @@ import pytest
 import json
 from pathlib import Path
 import web_processing as work
+from statistical_profile import association
 
 
 def test_titanic_id_fixture_and_gapped_id_backend_contract(tmp_path):
@@ -28,6 +29,21 @@ def test_titanic_id_fixture_and_gapped_id_backend_contract(tmp_path):
 
 def select(values, target=None, task='auto', name='feature'):
     return work.select_visualizations(pd.Series(values,name=name),target,task)
+
+
+def test_categorical_association_exposes_real_chi_square_table_and_expected_counts():
+    feature = pd.Series(["A"] * 40 + ["B"] * 40)
+    target = pd.Series(["yes"] * 30 + ["no"] * 10 + ["yes"] * 10 + ["no"] * 30)
+    test = association(feature, target, False, False, include_contingency=True)["tests"]["khi_deux"]
+    table = test["contingency"]
+    assert test["degrees_of_freedom"] == 1
+    assert table["rows"] == ["A", "B"]
+    assert sum(map(sum, table["observed"])) == 80
+    assert table["expected"] == [[20.0, 20.0], [20.0, 20.0]]
+    assert 0 <= test["p"] <= 1
+    eda = work.dataset_eda(pd.DataFrame({"segment": feature, "outcome": target}), "outcome", "classification")
+    relation = next(row for row in eda["target_relations"] if row["column"] == "segment")
+    assert relation["tests"]["khi_deux"]["contingency"] == table
 
 
 def kinds(result):return [c['kind'] for c in result['recommended_visualization']]

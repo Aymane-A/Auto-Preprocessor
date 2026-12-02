@@ -265,13 +265,14 @@ export function useWorkflow() {
   }
 
   async function evaluate(family: string, folds: number, timeColumn: string,
-                          modelParams: Record<string, string | number> = {}) {
+                          modelParams: Record<string, string | number> = {},
+                          tracking?: { enabled: boolean; experiment_name: string }) {
     if (!dataset) return;
     await perform("Validation croisée dans le worker Python…", async () => {
       setEvaluation(null);
       const response = await api<EvaluationResult>("/evaluate", buildEvaluationRequest(
         dataset.session_id, dataset.dataset_fingerprint, { ...options, test_size_pct: testSize },
-        family, folds, timeColumn, modelParams));
+        family, folds, timeColumn, modelParams, tracking));
       requireDatasetMatch(dataset.dataset_fingerprint, response.contract?.dataset_fingerprint);
       setEvaluation(response);
     });

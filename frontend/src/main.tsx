@@ -195,6 +195,7 @@ function App() {
 
             {step === 4 && dataset && <>
               <FeatureEngineeringPanel columns={dataset.columns.filter(column => column !== state.config.target)}
+                rows={state.recommendations ?? []} features={state.eda?.features ?? []}
                 sessionId={dataset.session_id} datasetFingerprint={dataset.dataset_fingerprint}
                 options={appliedOptions} choices={state.choices} busy={!!busy}
                 onApply={state.changeFeatureEngineering} />
@@ -225,9 +226,9 @@ function App() {
               {state.reservation && <p className="notice">Comparaisons et sélection sur les données de développement uniquement. Test final réservé : {state.reservation.final_test_positions.length} lignes.</p>}
               <EvaluationPanel columns={dataset.columns.filter(column => column !== state.config.target)} supervised={state.config.mode === "supervised"}
                 task={state.config.task} busy={!!busy} result={state.evaluation}
-                onEvaluate={(family, folds, time, modelParams) => void state.evaluate(family, folds, time, modelParams)} />
+                onEvaluate={(family, folds, time, modelParams, tracking) => void state.evaluate(family, folds, time, modelParams, tracking)} />
               {state.config.mode === "supervised" && <NestedEvaluationPanel
-                key={`${dataset.session_id}|${state.config.target}|${state.config.task}|${JSON.stringify(state.options)}`}
+                key={`${dataset.session_id}|${state.config.target}|${state.config.task}`}
                 sessionId={dataset.session_id} datasetFingerprint={dataset.dataset_fingerprint} columns={dataset.columns} target={state.config.target}
                 task={state.config.task} options={state.options} busy={!!busy}
                 initialReservation={state.reservation} reservedProtocol={state.finalProtocol}

@@ -748,6 +748,17 @@ def diagnose_dataset(path, limit, target, task, options, choices, fingerprint, r
                                      development_rows=len(development)))
 
 
+def explain_pipeline(path, limit, target, task, options, choices, fingerprint, reservation=None):
+    """Validate configured choices against train-only metadata, then describe the recipe."""
+    from pipeline_explainer import build
+    development = development_frame(path, limit, reservation)
+    train = recommendation_train_frame(development, target, task, options)
+    analysis = analyze_choices(train, target, processing_options(task, options), choices or {})
+    selected_overrides(analysis, target, choices or {})
+    return build(WebOptions.model_validate(options).model_dump(), choices or {},
+                 list(train.columns), target, task, fingerprint)
+
+
 def selection_preview(path, limit, target, task, options=None, choices=None, reservation=None):
     """Estimate selected output names by fitting on the proposed training split only."""
     frame = development_frame(path, limit, reservation)

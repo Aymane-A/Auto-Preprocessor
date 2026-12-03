@@ -28,11 +28,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from isolated_processing import ProcessLimits, run_isolated
 import web_processing as work
-from web_contracts import AnalysisRequest, EncodingAssistantRequest, DiagnosisRequest, Evaluation, NestedEvaluation, FinalEvaluation, Execute, Preview, SessionRequest, WebOptions, FinalPartitionRequest
+from web_contracts import AnalysisRequest, EncodingAssistantRequest, DiagnosisRequest, PipelineExplanationRequest, Evaluation, NestedEvaluation, FinalEvaluation, Execute, Preview, SessionRequest, WebOptions, FinalPartitionRequest
 from protocol_contracts import RECIPE_VERSION, PROTOCOL_VERSION
 from experiment_tracking import track_completed
 from encoding_assistant import check_connection, recommend
 from dataset_diagnosis import Diagnosis, interpret
+from pipeline_explainer import interpret as interpret_pipeline
 
 LOG = logging.getLogger(__name__)
 MIB = 1024 ** 2
@@ -423,6 +424,17 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
                                session.final_reservation if session.protected else None, limits=limits)[0]
             report = Diagnosis.model_validate(payload).model_dump()
             return Diagnosis.model_validate(interpret(report) if body.interpret else report).model_dump()
+
+    @app.post("/api/pipeline-explanation")
+    def pipeline_explanation(body: PipelineExplanationRequest):
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            if not session.configured:
+                raise HTTPException(409, "Configurez d'abord la tâche.")
+            report = isolated(work.explain_pipeline, session.path, limit, session.target, session.task,
+                              body.options.model_dump(), body.model_dump()["choices"],
+                              session.dataset_fingerprint,
+                              session.final_reservation if session.protected else None, limits=limits)[0]
+            return interpret_pipeline(report) if body.interpret else report
 
     @app.post("/api/selection-preview")
     def selection_preview(body: AnalysisRequest):

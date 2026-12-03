@@ -24,6 +24,7 @@ const NestedEvaluationPanel = lazy(() => import("./NestedEvaluation").then(modul
 const FeatureEngineeringPanel = lazy(() => import("./FeatureEngineeringPanel").then(module => ({ default: module.FeatureEngineeringPanel })));
 const EncodingAssistant = lazy(() => import("./EncodingAssistant").then(module => ({ default: module.EncodingAssistant })));
 const DatasetDiagnosisPanel = lazy(() => import("./DatasetDiagnosis").then(module => ({ default: module.DatasetDiagnosisPanel })));
+const PipelineExplainer = lazy(() => import("./PipelineExplainer").then(module => ({ default: module.PipelineExplainer })));
 const OrbitalScene = lazy(() => import("./OrbitalScene").then(module => ({ default: module.OrbitalScene })));
 const defaultFinalDraft: FinalDraft = { split: "row", column: "", fraction: 10, seed: 42, gap: 0 };
 
@@ -192,6 +193,9 @@ function App() {
                 busy={!!busy} onChoice={state.choose} />}
               <PipelinePanel rows={state.recommendations} choices={state.choices} busy={!!busy}
                 onChoice={state.choose} workflow={state.nodes} onNavigate={go} />
+              {dataset && <PipelineExplainer key={`${dataset.session_id}|${JSON.stringify(appliedOptions)}|${JSON.stringify(state.choices)}`}
+                sessionId={dataset.session_id} fingerprint={dataset.dataset_fingerprint}
+                options={appliedOptions} choices={state.choices} busy={!!busy} />}
               <div className="advance"><button className="primary" disabled={!!busy} onClick={() => {
                 state.setPipelineReviewed(true); go(4);
               }}>Configurer les variables créées</button></div>

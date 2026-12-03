@@ -95,6 +95,12 @@ export type DatasetDiagnosis = { status: "completed"; dataset_fingerprint: strin
   provenance: { source: string; scope: string; training_rows: number; development_rows: number };
   interpretation: { status: "disabled" | "completed" | "unavailable" | "invalid" | "error";
     model: string; message: string; items: { finding_id: string; explanation: string; next_step: string; uncertainty: string }[] } };
+export type PipelineExplanation = { status: "completed"; dataset_fingerprint: string; task: string;
+  operations: { id: string; step: string; action: string; columns: string[];
+    parameters: Record<string, unknown>; certainty: "configured" | "fit_dependent"; effect: string; position: number }[];
+  findings: { kind: "confirmed" | "contextual"; code: string; message: string }[];
+  interpretation: { status: string; model: string; message: string;
+    items: { operation_id: string; explanation: string; limitation: string }[] } };
 export type Imbalance = { counts: Record<string, number>; minority_ratio: number | null; imbalance_ratio: number | null; level: string | null };
 export type Recommendation = {
   column: string; type: string; is_target: boolean; anomalies: string[];
@@ -218,6 +224,12 @@ const diagnosisCheck = fields({ status: string, dataset_fingerprint: string,
   coverage: record(string), provenance: fields({ source: string, scope: string, training_rows: number, development_rows: number }),
   interpretation: fields({ status: string, model: string, message: string,
     items: array(fields({ finding_id: string, explanation: string, next_step: string, uncertainty: string })) }) });
+const pipelineExplanationCheck = fields({ status: string, dataset_fingerprint: string, task: string,
+  operations: array(fields({ id: string, step: string, action: string, columns: array(string),
+    parameters: record(() => true), certainty: string, effect: string, position: number })),
+  findings: array(fields({ kind: string, code: string, message: string })),
+  interpretation: fields({ status: string, model: string, message: string,
+    items: array(fields({ operation_id: string, explanation: string, limitation: string })) }) });
 const uploadCheck = fields({ session_id: string, filename: string, shape: shapeCheck, columns: array(string), dtypes: record(string), preview: rows });
 const nestedMetric: Check = value => number(value) || array(array(number))(value);
 const nestedCheck: Check = value => fields({ protocol: string, task: string, split_mode: string, scoring_inner: string,
@@ -247,6 +259,7 @@ export function validateResponse(path: string, value: unknown): void {
     preview: fields({ status: string, before_chart: bins, after_charts: array(fields({ title: string, data: bins })), notes: array(string), table: rows }),
     "selection-preview": selectionPreviewCheck,
     "dataset-diagnosis": diagnosisCheck,
+    "pipeline-explanation": pipelineExplanationCheck,
     preprocess: fields({ input_shape: shapeCheck, train_shape: shapeCheck, test_shape: shapeCheck, full_shape: shapeCheck,
       output_columns: array(string), warnings: array(string), downloads: array(string), worker: fields({ elapsed_seconds: number, peak_rss_bytes: number }) }),
     evaluate: fields({ family: string, scoring: string, folds: number, results: array(fields({ scaler: string, mean: number, std: number, scores: array(number) })) }),

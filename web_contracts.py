@@ -149,6 +149,10 @@ class DiagnosisRequest(AnalysisRequest):
     interpret: bool = False
 
 
+class PipelineExplanationRequest(AnalysisRequest):
+    interpret: bool = False
+
+
 class Preview(SessionRequest):
     options: WebOptions = Field(default_factory=WebOptions)
     column: str

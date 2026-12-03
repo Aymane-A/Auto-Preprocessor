@@ -1,0 +1,41 @@
+# M8.2 Pipeline Explainer — source audit and validation
+
+Date: 2026-12-03 (Africa/Casablanca). This report records acceptance before the separately authorized M8.2 commit. Stabilization, M8.1, `v1.0.0`, and `release_candidate/` were not altered.
+
+## Source audit
+
+The authoritative public recipe is `web_contracts.WebOptions` plus `AnalysisRequest.choices`; `web_processing.processing_options` maps those values to the engine's `Options`, and `selected_overrides` validates per-column choices against analysis metadata. `auto_preprocessor.SUPPORTED_ACTIONS` is the action registry. `AutoPreprocessor.fit` cleans the raw frame, resolves target and types, applies explicit overrides, then fits numeric outlier handling, imputation, distribution and scaling, categorical encoding, date/text extraction, Feature Engineering, and post-processing selection. `feature_engineering` operations are validated by the `WebOptions` model. A custom KNN option belongs to numeric or categorical imputation; the explainer describes its explicit selection but does not substitute an estimator or fit an imputer. React's Pipeline and Feature Engineering stages are navigation, not the execution order. Protected sessions supply only their stored development positions to the worker. M7 owns the fixed loopback Ollama client; M8.1 supplies the pattern for deterministic-first reporting and safe fallback.
+
+## Implementation
+
+`pipeline_explainer.py` builds ordered operation records from the current validated recipe, with stable opaque IDs, step, action, columns, limited parameters, engine order, expected effect and `configured` versus `fit_dependent` status. Automatic actions are labeled conditional; the report does not claim that a fit occurred. Deterministic findings flag task-incompatible class rebalancing, overlapping selection include/exclude lists, unknown source references, target-dependent selection without a target, duplicate or target-named Feature Engineering outputs, and target-dependent encoding without a target. Supervised encoding also receives a contextual cross-fold review note. The checks report configuration evidence rather than model-quality judgments.
+
+`POST /api/pipeline-explanation` validates session and fingerprint, uses the existing isolated worker and train-only metadata to validate choices, and returns the deterministic report. `interpret: true` reuses M7's local `qwen3.5:9b` client. The prompt contains only opaque operation IDs, fixed step/action codes, certainty labels and finding codes. No rows, examples, original column names, full EDA, target values or predictions are sent. Structured replies must reference the exact ordered operation IDs. The numeric validator removes those exact IDs before rejecting any remaining digit. This addresses M8.1's live “Feature 0” failure for legitimate opaque IDs without accepting invented numerical claims. Invalid or unavailable Ollama output leaves the deterministic operations and findings intact. The React panel is read-only in the existing Pipeline stage; it never changes choices or triggers execution.
+
+## Validation
+
+- `python -m pytest -q --basetemp=.pytest_tmp_m82_final_unit tests/unit/test_pipeline_explainer.py tests/unit/test_dataset_diagnosis.py tests/unit/test_encoding_assistant.py`: **25 passed in 6.06 s**.
+- `python -m pytest -q --basetemp=.pytest_tmp_m82_api tests/integration/test_pipeline_explainer_api.py`: **1 passed, 3 dependency warnings in 24.29 s**, before the protected-session case was added.
+- `python -m pytest -q --basetemp=.pytest_tmp_m82_final_api tests/integration/test_pipeline_explainer_api.py`: **2 passed, 4 dependency warnings in 37.44 s**. The second case reserved a protected final partition, obtained an explanation and confirmed there was no committed final result.
+- `$env:TEMP=(Resolve-Path .).Path; $env:TMP=$env:TEMP; npm test -- src/PipelineExplainer.test.tsx src/DatasetDiagnosis.test.tsx src/EncodingAssistant.test.tsx src/api.test.ts` from `frontend/`: **21 passed across 4 files**.
+- `python -m pytest -q --basetemp=.pytest_tmp_m82_regression tests/integration/test_m7_encoding_assistant.py tests/integration/test_dataset_diagnosis_api.py`: **7 passed, 7 dependency warnings in 91.03 s**.
+- `npm run build` from `frontend/`: **passed**. Vite retained existing Framer Motion directive and large OrbitalScene chunk warnings.
+
+## Limitations
+
+Automatic recommendations and fit-dependent transformations cannot be stated as actually applied until the engine is fitted. The explainer reports the configured recipe and marks these operations conditional. Heuristic/contextual advice requires review. No pipeline state is modified.
+
+## Live acceptance
+
+The supported `python serve.py` served the current production build at `http://127.0.0.1:8000`. `tests/e2e/pipeline_explainer_browser.cjs` used installed Playwright with real headless Microsoft Edge on an in-memory generated 72-row CSV (`signal`, `segment`, `target`). The browser imported and configured classification, entered the Pipeline stage, selected an available explicit `MEDIAN` imputation for `signal`, and requested the real `/api/pipeline-explanation` endpoint. HTTP 200 returned six operations ordered by engine position: conditional type detection, conditional global winsorization, configured median imputation, conditional global median imputation, conditional standard scaling and conditional automatic selection. The UI displayed all six in the same order with the configured versus fit-dependent distinction. The request payload retained the explicit choice and matching session fingerprint. Opening the panel sent no explanation request; no preprocessing, training or evaluation endpoint was called. Navigation to Feature Engineering still worked. No page errors, failed requests or unexpected HTTP errors occurred. The screenshots and safe result log are under `artifacts/m8_2_browser_2026_12_03/` and are not committed.
+
+The first browser script attempt timed out before the explainer call because the existing per-variable controls were collapsed. The second attempt timed out selecting `KNN`, which was not an offered imputation choice for this dataset. The script was corrected to open the controls and choose available `MEDIAN`; neither failed run is counted as passed. `node tests/e2e/pipeline_explainer_browser.cjs` then completed the real deterministic path and local model request. `$env:QA_SKIP_OLLAMA='1'; node tests/e2e/pipeline_explainer_browser.cjs` passed the final extended browser flow without repeating the model request. Confirmed/contextual concern labels, an empty list, and an HTTP 503 error were checked using explicit browser response interception after the real API result. The 503 was expected test traffic, and the prior report remained visible. These intercepted states are UI checks, not backend findings.
+
+`encoding_assistant.check_connection()` reported local `qwen3.5:9b` available. The browser sent a real `interpret: true` request through AutoPrépa to M7's loopback Ollama client. The model did not return a usable answer within the request; the API truthfully returned `interpretation.status: unavailable`, zero items and the unchanged deterministic operations and findings. A successful live interpretation is **not** claimed. No cloud service is configured in this path. The numeric-claim validator is covered by focused tests: exact opaque operation IDs are allowed in prose, while unknown IDs and other digits, including invented neighbor counts, are rejected.
+
+## Final acceptance regression
+
+- `python -m pytest -q --basetemp=.pytest_tmp_m82_acceptance_final tests/unit/test_pipeline_explainer.py tests/unit/test_dataset_diagnosis.py tests/unit/test_encoding_assistant.py tests/integration/test_pipeline_explainer_api.py tests/integration/test_m7_encoding_assistant.py tests/integration/test_dataset_diagnosis_api.py`: **34 passed, 9 dependency warnings in 138.14 s**.
+- `$env:TEMP=(Resolve-Path .).Path; $env:TMP=$env:TEMP; npm test -- src/PipelineExplainer.test.tsx src/DatasetDiagnosis.test.tsx src/EncodingAssistant.test.tsx src/api.test.ts` from `frontend/`: **21 passed across 4 files**.
+- `npx tsc --noEmit` from `frontend/`: **passed**.
+- `npm run build` from `frontend/`: **passed**, with existing Framer Motion directive and OrbitalScene chunk warnings.

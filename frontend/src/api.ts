@@ -85,6 +85,16 @@ export type Eda = {
       p?: number; degrees_of_freedom?: number; expected_below_5_fraction?: number; note?: string;
       contingency?: { rows: string[]; columns: string[]; observed: number[][]; expected: number[][] } }> }[];
 };
+export type DiagnosisFinding = { id: string; feature_id: string | null; column: string | null;
+  category: string; priority: "high" | "medium" | "low"; basis: "computed" | "heuristic";
+  title: string; explanation: string; evidence: Record<string, number>; scope: string;
+  certainty: string; limitation: string; suggested_action: string };
+export type DatasetDiagnosis = { status: "completed"; dataset_fingerprint: string;
+  summary: { rows: number; columns: number; finding_count: number; high_priority_count: number; omitted_count: number; scope: string };
+  findings: DiagnosisFinding[]; coverage: Record<string, string>;
+  provenance: { source: string; scope: string; training_rows: number; development_rows: number };
+  interpretation: { status: "disabled" | "completed" | "unavailable" | "invalid" | "error";
+    model: string; message: string; items: { finding_id: string; explanation: string; next_step: string; uncertainty: string }[] } };
 export type Imbalance = { counts: Record<string, number>; minority_ratio: number | null; imbalance_ratio: number | null; level: string | null };
 export type Recommendation = {
   column: string; type: string; is_target: boolean; anomalies: string[];
@@ -200,6 +210,14 @@ const matrix = fields({ columns: array(string), values: array(array(nullable(num
 const edaCheck = fields({ shape: shapeCheck, features: array(featureCheck), missing_pct: number, duplicate_count: number,
   duplicate_examples: rows, pearson: matrix, cramers_v: matrix, relation_sample_size: number,
   target_relations: array(fields({ column: string, method: nullable(string), effect: nullable(number), sample_size: number, note: nullable(string) })) });
+const diagnosisCheck = fields({ status: string, dataset_fingerprint: string,
+  summary: fields({ rows: number, columns: number, finding_count: number, high_priority_count: number, omitted_count: number, scope: string }),
+  findings: array(fields({ id: string, feature_id: nullable(string), column: nullable(string), category: string,
+    priority: string, basis: string, title: string, explanation: string, evidence: record(number),
+    scope: string, certainty: string, limitation: string, suggested_action: string })),
+  coverage: record(string), provenance: fields({ source: string, scope: string, training_rows: number, development_rows: number }),
+  interpretation: fields({ status: string, model: string, message: string,
+    items: array(fields({ finding_id: string, explanation: string, next_step: string, uncertainty: string })) }) });
 const uploadCheck = fields({ session_id: string, filename: string, shape: shapeCheck, columns: array(string), dtypes: record(string), preview: rows });
 const nestedMetric: Check = value => number(value) || array(array(number))(value);
 const nestedCheck: Check = value => fields({ protocol: string, task: string, split_mode: string, scoring_inner: string,
@@ -228,6 +246,7 @@ export function validateResponse(path: string, value: unknown): void {
         choices: array(fields({ value: string, label: string, parameters: nullable(string), help: string })) })) })) }),
     preview: fields({ status: string, before_chart: bins, after_charts: array(fields({ title: string, data: bins })), notes: array(string), table: rows }),
     "selection-preview": selectionPreviewCheck,
+    "dataset-diagnosis": diagnosisCheck,
     preprocess: fields({ input_shape: shapeCheck, train_shape: shapeCheck, test_shape: shapeCheck, full_shape: shapeCheck,
       output_columns: array(string), warnings: array(string), downloads: array(string), worker: fields({ elapsed_seconds: number, peak_rss_bytes: number }) }),
     evaluate: fields({ family: string, scoring: string, folds: number, results: array(fields({ scaler: string, mean: number, std: number, scores: array(number) })) }),

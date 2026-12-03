@@ -145,6 +145,10 @@ class EncodingAssistantRequest(AnalysisRequest):
     features: list[str] = Field(min_length=1, max_length=5)
 
 
+class DiagnosisRequest(AnalysisRequest):
+    interpret: bool = False
+
+
 class Preview(SessionRequest):
     options: WebOptions = Field(default_factory=WebOptions)
     column: str

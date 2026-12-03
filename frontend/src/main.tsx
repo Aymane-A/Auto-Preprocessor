@@ -23,6 +23,7 @@ const EvaluationPanel = lazy(() => import("./AdvancedSettings").then(module => (
 const NestedEvaluationPanel = lazy(() => import("./NestedEvaluation").then(module => ({ default: module.NestedEvaluationPanel })));
 const FeatureEngineeringPanel = lazy(() => import("./FeatureEngineeringPanel").then(module => ({ default: module.FeatureEngineeringPanel })));
 const EncodingAssistant = lazy(() => import("./EncodingAssistant").then(module => ({ default: module.EncodingAssistant })));
+const DatasetDiagnosisPanel = lazy(() => import("./DatasetDiagnosis").then(module => ({ default: module.DatasetDiagnosisPanel })));
 const OrbitalScene = lazy(() => import("./OrbitalScene").then(module => ({ default: module.OrbitalScene })));
 const defaultFinalDraft: FinalDraft = { split: "row", column: "", fraction: 10, seed: 42, gap: 0 };
 
@@ -169,6 +170,9 @@ function App() {
             {step === 1 && (state.eda ? <>
               {state.reservation && <p className="notice">Analyse descriptive du développement uniquement ({state.reservation.development_positions.length} lignes). Le test final reste masqué.</p>}
               <EdaPanel eda={state.eda} feature={state.feature} featureError={state.featureError} busy={!!busy} onFeature={state.selectFeature} />
+              {dataset && <DatasetDiagnosisPanel key={`${dataset.session_id}|${JSON.stringify(appliedOptions)}|${JSON.stringify(state.choices)}`}
+                sessionId={dataset.session_id} fingerprint={dataset.dataset_fingerprint}
+                options={appliedOptions} choices={state.choices} busy={!!busy} />}
               <div className="advance"><button className="primary" disabled={!!busy} onClick={() => go(2)}>Voir les recommandations</button></div>
             </> : !busy && <button onClick={() => go(1)}>Relancer l’analyse statistique</button>)}
 

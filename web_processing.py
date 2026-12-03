@@ -737,6 +737,17 @@ def encoding_assistant_metadata(path, limit, target, task, options, choices, sel
     return prepare_metadata(analysis, train, target, options, selected)
 
 
+def diagnose_dataset(path, limit, target, task, options, choices, fingerprint, reservation=None):
+    """Build authoritative findings from existing train-only engine diagnostics."""
+    from dataset_diagnosis import build_diagnosis
+    development = development_frame(path, limit, reservation)
+    train = recommendation_train_frame(development, target, task, options)
+    eda_result = dataset_eda(train, target, task)
+    analysis = analyze_choices(train, target, processing_options(task, options), choices or {})
+    return json_safe(build_diagnosis(eda_result, analysis, fingerprint,
+                                     development_rows=len(development)))
+
+
 def selection_preview(path, limit, target, task, options=None, choices=None, reservation=None):
     """Estimate selected output names by fitting on the proposed training split only."""
     frame = development_frame(path, limit, reservation)

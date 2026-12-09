@@ -1,7 +1,9 @@
 # AutoPrepa
 
-**Release version: 1.0.0.** See [release notes](RELEASE_NOTES_v1.0.0.md)
-and the [validated release candidate](release_candidate/README.md).
+**Release version: 1.1.0.** See the [v1.1.0 release notes](RELEASE_NOTES_v1.1.0.md)
+and the [v1.0.0 release notes](RELEASE_NOTES_v1.0.0.md).
+The [`release_candidate/`](release_candidate/README.md) directory is the frozen,
+validated v1.0.0 snapshot; it does not contain the v1.1.0 additions.
 
 **A local Windows application for inspecting and preparing tabular data for machine learning.**
 
@@ -20,6 +22,9 @@ It supports supervised classification and regression, as well as unsupervised pr
 - Reserve a protected final holdout and evaluate it once after development CV.
 - Optionally record safe evaluation summaries with local MLflow.
 - Optionally request local encoding advice from Ollama using `qwen3.5:9b`.
+- Review a deterministic, train-scoped Dataset Diagnosis of missingness, duplicates, outliers, identifier and leakage signals, class imbalance, and target association, with optional local interpretation.
+- Review a read-only Pipeline Explainer that lists the configured operations in the engine's execution order and flags configuration problems, with optional local interpretation.
+- Experimental: pipeline and ordinal-order advisors that give train-scoped, reviewable suggestions.
 - Export transformed training, testing, and full datasets, along with reports and the fitted preprocessor.
 - Run the web interface or the Tkinter desktop application locally.
 
@@ -36,7 +41,9 @@ Core Python dependencies are listed in `requirements.txt`. Install
 `requirements-web.txt` as well for the web API and its test dependencies.
 MLflow is optional in `requirements-mlflow.txt`. Ollama and the local
 `qwen3.5:9b` model are optional and installed separately; the application
-does not download a model.
+does not download a model. Ollama is used by the Encoding Assistant and by the
+optional interpretation in Dataset Diagnosis and Pipeline Explainer; the
+deterministic findings do not need it.
 
 Frontend dependencies and build tools are locked in `frontend/package-lock.json`.
 
@@ -166,14 +173,21 @@ python -m pip install -r requirements-web.txt
 python -m pytest -q
 ```
 
-The validated release candidate completed **673 passed, 2 skipped** on
+For v1.1.0, the full Python suite on a fresh clone completed **719 passed,
+3 skipped, 0 failed** in 28 min 57 s on 2026-12-09 (Windows, Python 3.13). The
+3 skips are tests that need the optional Titanic dataset, which is not shipped. The frontend suite completed
+**74 tests passed in 17 files**, and the production build succeeded. Evidence for
+the added features is in the [M8.1 Dataset Diagnosis report](docs/M8_1_DATASET_DIAGNOSIS_VALIDATION_2026-12-02.md),
+the [M8.2 Pipeline Explainer report](docs/M8_2_PIPELINE_EXPLAINER_VALIDATION_2026-12-03.md),
+and the [post-release stabilization report](docs/POST_RELEASE_STABILIZATION_2026-11-30.md).
+
+The frozen v1.0.0 release candidate completed **673 passed, 2 skipped** on
 2026-11-30. See its [validation report](release_candidate/M6_RELEASE_VALIDATION.md)
 for the exact environment, commands, and excluded optional Titanic dataset.
 
 The suite includes unit tests, integration workflows, scientific validation, regression checks, and feature-selection tests.
 
-The candidate's validation applies to its packaged source. Run tests again
-after any code change.
+Validation applies to the source it was run on. Run tests again after any code change.
 
 ### Frontend tests and build
 
@@ -265,6 +279,6 @@ Feedback, bug reports, and suggestions are welcome.
 
 ---
 
-**Developed by [Aymane A.](https://github.com/Aymane-A)**
+**Developed by [Aymane KHIAR](https://github.com/Aymane-A)**
 
 [View the repository on GitHub](https://github.com/Aymane-A/Auto-Preprocessor)

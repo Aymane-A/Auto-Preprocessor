@@ -153,6 +153,33 @@ class PipelineExplanationRequest(AnalysisRequest):
     interpret: bool = False
 
 
+class PipelineAdvisorRequest(AnalysisRequest):
+    interpret: bool = False
+    recommendation_id: str | None = Field(None, max_length=80)
+    confirmed: bool = False
+    cancel: bool = False
+    ordinal_action: Literal["analyze", "preview"] | None = None
+    share_category_labels: bool = False
+    ordinal_features: list[str] = Field(default_factory=list, max_length=5)
+    ordinal_column: str | None = Field(None, max_length=256)
+    ordinal_order: list[str] | None = Field(None, max_length=12)
+    ordinal_max_categories: int = Field(12, ge=2, le=12)
+    ordinal_max_label_length: int = Field(80, ge=1, le=80)
+    ordinal_max_columns: int = Field(5, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def ordinal_request_valid(self):
+        if self.ordinal_action == "analyze" and (not self.ordinal_features or
+            len(self.ordinal_features) > self.ordinal_max_columns or len(set(self.ordinal_features)) != len(self.ordinal_features)):
+            raise ValueError("Sélectionnez des colonnes ordinales distinctes dans la limite configurée.")
+        if self.ordinal_action == "preview" and (not self.ordinal_column or not self.ordinal_order or
+            self.recommendation_id != "ordinal_order"):
+            raise ValueError("La revue ordinale exige une colonne, un ordre et son identifiant.")
+        if self.confirmed and self.ordinal_action == "analyze":
+            raise ValueError("Une analyse ordinale ne peut pas être confirmée.")
+        return self
+
+
 class Preview(SessionRequest):
     options: WebOptions = Field(default_factory=WebOptions)
     column: str

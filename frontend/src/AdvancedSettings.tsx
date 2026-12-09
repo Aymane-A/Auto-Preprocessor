@@ -24,7 +24,8 @@ export function AdvancedSettings({ options, busy, onApply, onImport }: { options
       .catch(reason => { if (!cancelled) setError(reason.message); });
     return () => { cancelled = true; };
   }, [retry]);
-  const entries = Object.entries(catalog?.options.properties ?? {});
+  // Feature engineering has its own structured editor; it is not a scalar setting.
+  const entries = Object.entries(catalog?.options.properties ?? {}).filter(([key]) => key !== "feature_engineering");
   const sections = { ...groups, "Seuils statistiques": entries.map(([key]) => key).filter(key => !Object.values(groups).flat().includes(key)) };
   const selectionMethod = String(draft.selection_method ?? catalog?.defaults.selection_method ?? "auto");
   const countMethods = new Set(["kbest", "chi2", "anova", "mutual_info", "rfe", "forward", "backward", "l1", "elastic_net", "select_from_model", "random_forest"]);

@@ -48,12 +48,17 @@ class InterpretationItem(BaseModel):
     next_step: str = Field(min_length=1, max_length=400)
     uncertainty: str = Field(min_length=1, max_length=300)
 
-    @field_validator("explanation", "next_step", "uncertainty")
-    @classmethod
-    def no_new_numeric_claims(cls, value):
-        if re.search(r"\d", value):
+
+
+def _validate_prose(item):
+    """Allow only this finding's opaque feature reference, never new numbers."""
+    feature = re.search(r"feature_(\d+)$", item.finding_id)
+    for value in (item.explanation, item.next_step, item.uncertainty):
+        grounded = value
+        if feature:
+            grounded = re.sub(rf"\bfeature[_ ]{feature.group(1)}\b", "", grounded, flags=re.I)
+        if re.search(r"\d", grounded):
             raise ValueError("LLM text must not introduce numeric claims")
-        return value
 
 
 class InterpretationSet(BaseModel):
@@ -206,6 +211,10 @@ def safe_prompt(report):
                            for finding in selected]}
     return ("Explain only these AutoPrépa findings. Do not recalculate statistics, invent findings or change priorities. "
             "Heuristic risks require verification. Give one item per finding ID in the same order. "
+            "In explanation, next_step and uncertainty, do not write any numbers, counts, percentages or scores. "
+            "You may refer to the current finding's exact opaque feature ID (for example, feature_0), "
+            "but do not mention any other feature ID. Each explanation, next_step and uncertainty "
+            "must be a short French phrase of at most eight words. No preamble. "
             "Return only schema-compliant JSON. Data: " + json.dumps(public, ensure_ascii=False, allow_nan=False))
 
 
@@ -224,12 +233,14 @@ def interpret(report):
         reply = encoding_assistant._http("/api/chat", {"model": encoding_assistant.MODEL,
             "messages": [{"role": "user", "content": safe_prompt(report)}],
             "format": InterpretationSet.model_json_schema(), "stream": False, "think": False,
-            "options": {"temperature": 0, "num_predict": 1500}}, timeout=120)
+            "options": {"temperature": 0, "num_predict": 650}}, timeout=300)
         if reply.get("model") != encoding_assistant.MODEL or not reply.get("done"):
             raise ValueError("Unexpected model or incomplete response")
         parsed = InterpretationSet.model_validate_json(reply["message"]["content"])
         if [item.finding_id for item in parsed.items] != ids:
             raise ValueError("Missing, repeated, reordered or unknown finding IDs")
+        for item in parsed.items:
+            _validate_prose(item)
         heuristic_ids = {item["id"] for item in report["findings"][:5] if item["basis"] == "heuristic"}
         certainty = re.compile(r"\b(?:confirmed|proven|definite|guaranteed|confirmé|confirmée|prouvé|prouvée|démontré|démontrée|certain|certaine|garanti|garantie)\b", re.I)
         if any(item.finding_id in heuristic_ids and certainty.search(" ".join((
@@ -237,10 +248,13 @@ def interpret(report):
             raise ValueError("LLM treated a heuristic finding as confirmed")
         report["interpretation"] = Interpretation(status="completed", message="Interprétation locale disponible.",
                                                    items=parsed.items).model_dump()
+    except TimeoutError:
+        LOG.exception("Local diagnosis interpretation timed out")
+        report["interpretation"] = Interpretation(status="unavailable", message="Le modèle local a dépassé le délai de réponse. Réessayez.").model_dump()
     except OSError:
         LOG.exception("Local diagnosis interpretation unavailable")
-        report["interpretation"] = Interpretation(status="unavailable", message="Ollama local ne répond pas ; les constats statistiques restent disponibles.").model_dump()
+        report["interpretation"] = Interpretation(status="unavailable", message="Ollama local ne répond pas sur 127.0.0.1:11434. Démarrez Ollama puis réessayez.").model_dump()
     except (ValueError, KeyError, TypeError, ValidationError):
         LOG.exception("Local diagnosis interpretation failed")
-        report["interpretation"] = Interpretation(status="invalid", message="Interprétation locale indisponible ; les constats statistiques restent disponibles.").model_dump()
+        report["interpretation"] = Interpretation(status="invalid", message="La réponse du modèle local ne respecte pas le format attendu. Réessayez ; les constats statistiques restent disponibles.").model_dump()
     return report

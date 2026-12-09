@@ -249,12 +249,26 @@ export function useWorkflow() {
   }
 
   async function applyOptions(next: Options) {
-    if (!dataset) return;
-    await perform("Recalcul des recommandations avec les réglages…", async () => {
+    if (!dataset) return false;
+    return await perform("Recalcul des recommandations avec les réglages…", async () => {
       const data = await api<{ features: Recommendation[]; sample_note?: string }>("/analyze", { session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint, options: { ...next, test_size_pct: next.test_size_pct ?? testSize }, choices });
       setOptions(next); setRecommendations(data.features); setAnalysisNote(data.sample_note ?? ""); setPreview(null); setResult(null); setReport(null);
       setAfterEda(null); setEvaluation(null); setPipelineReviewed(false); setSelected(null);
       setTestSize(typeof next.test_size_pct === "number" ? next.test_size_pct : testSize);
+    });
+  }
+
+  async function applyAdvisor(nextOptions: Options, nextChoices: Choices) {
+    if (!dataset) return false;
+    return await perform("Validation et recalcul du pipeline conseillé…", async () => {
+      const data = await api<{ features: Recommendation[]; sample_note?: string }>("/analyze", {
+        session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint,
+        options: { ...nextOptions, test_size_pct: nextOptions.test_size_pct ?? testSize }, choices: nextChoices,
+      });
+      setOptions(nextOptions); setChoices(nextChoices); setRecommendations(data.features);
+      setAnalysisNote(data.sample_note ?? ""); setPreview(null); setResult(null); setReport(null);
+      setAfterEda(null); setEvaluation(null); setPipelineReviewed(false); setSelected(null);
+      setTestSize(typeof nextOptions.test_size_pct === "number" ? nextOptions.test_size_pct : testSize);
     });
   }
 
@@ -337,7 +351,7 @@ export function useWorkflow() {
 
   return { step, dataset, config, configured, reservation, finalProtocol, eda, feature, featureError, recommendations, choices, selected, preview, result, report,
     busy, processing, error, uploadProgress, testSize, pipelineReviewed, nodes, options, evaluation, afterEda, analysisNote,
-    applyOptions, changeFeatureEngineering, evaluate, inspectResults, prepareExcel, importConfiguration, closeSession, download,
+    applyOptions, applyAdvisor, changeFeatureEngineering, evaluate, inspectResults, prepareExcel, importConfiguration, closeSession, download,
     changeTestSize, changeImbalance, setPipelineReviewed, navigate, importFile, changeConfig, configure, compare, choose,
     acceptAll, selectFeature, run, openExports,
   };

@@ -101,6 +101,32 @@ export type PipelineExplanation = { status: "completed"; dataset_fingerprint: st
   findings: { kind: "confirmed" | "contextual"; code: string; message: string }[];
   interpretation: { status: string; model: string; message: string;
     items: { operation_id: string; explanation: string; limitation: string }[] } };
+export type AdvisorRecommendation = { id: string; operation_ids: string[]; kind: "confirmed" | "heuristic";
+  title: string; problem: string; evidence: Record<string, string | number | boolean>;
+  modification: string; explanation: string; benefits: string; risks: string;
+  confidence: "high" | "medium" | "low"; tasks: string[]; option: string; proposed_value: string | string[] };
+export type AdvisorReport = { status: "completed"; dataset_fingerprint: string; configuration_fingerprint: string;
+  recommendations: AdvisorRecommendation[];
+  execution_order: { status: string; order_change: string;
+    paths: { id: string; source: string; order: string[];
+      nodes: { id: string; stage: string; scope: string; condition: string; operation_ids: string[] }[];
+      rules: { id: string; operation_id: string; required_predecessors: string[]; required_successors: string[];
+        forbidden_before: string[]; conditional_on: string; applicable_tasks: string[]; evidence: string; severity: string }[] }[];
+    findings: { id: string; kind: "confirmed" | "contextual"; severity: string; operation_ids: string[];
+      evidence: Record<string, string | number | boolean>; explanation: string; suggested_action: string }[] };
+  interpretation: { status: string; model: string; message: string;
+    items: { recommendation_id: string; explanation: string; limitation: string }[] } };
+export type AdvisorPreview = { recommendation_id: string; configuration_fingerprint: string;
+  current: { options: Options; choices: Choices }; proposed: { options: Options; choices: Choices };
+  operations_added: PipelineExplanation["operations"]; operations_removed: PipelineExplanation["operations"];
+  parameters_changed: Record<string, { from: unknown; to: unknown }>;
+  order_before: string[]; order_after: string[];
+  expected_consequences: { benefits: string; risks: string } };
+export type OrdinalAdvice = { status: string; model: string; message: string;
+  columns: { column_id: string; column: string; status: string; reason: string | null;
+    type: string; categories: string[] }[];
+  items: { column_id: string; decision: "ORDINAL" | "NOMINAL" | "UNCERTAIN";
+    ordered_categories: string[]; confidence: number; reasoning: string; ambiguity: string }[] };
 export type Imbalance = { counts: Record<string, number>; minority_ratio: number | null; imbalance_ratio: number | null; level: string | null };
 export type Recommendation = {
   column: string; type: string; is_target: boolean; anomalies: string[];
@@ -230,6 +256,35 @@ const pipelineExplanationCheck = fields({ status: string, dataset_fingerprint: s
   findings: array(fields({ kind: string, code: string, message: string })),
   interpretation: fields({ status: string, model: string, message: string,
     items: array(fields({ operation_id: string, explanation: string, limitation: string })) }) });
+const advisorOperationCheck = fields({ id: string, step: string, action: string, columns: array(string),
+  parameters: record(() => true), certainty: string, effect: string, position: number });
+const advisorPreviewCheck = fields({ recommendation_id: string, configuration_fingerprint: string,
+  current: fields({ options: object, choices: object }), proposed: fields({ options: object, choices: object }),
+  operations_added: array(advisorOperationCheck), operations_removed: array(advisorOperationCheck),
+  parameters_changed: record(fields({ from: () => true, to: () => true })),
+  order_before: array(string), order_after: array(string),
+  expected_consequences: fields({ benefits: string, risks: string }) });
+const ordinalAdviceCheck = fields({ status: string, model: string, message: string,
+  columns: array(fields({ column_id: string, column: string, status: string, reason: nullable(string),
+    type: string, categories: array(string) })),
+  items: array(fields({ column_id: string, decision: string, ordered_categories: array(string),
+    confidence: number, reasoning: string, ambiguity: string })) });
+const advisorCheck = fields({ status: string, dataset_fingerprint: string, configuration_fingerprint: string,
+  recommendations: array(fields({ id: string, operation_ids: array(string), kind: string, title: string,
+    problem: string, evidence: record(value => string(value) || number(value) || boolean(value)),
+    modification: string, explanation: string, benefits: string, risks: string, confidence: string,
+    tasks: array(string), option: string, proposed_value: value => string(value) || array(string)(value) })),
+  execution_order: fields({ status: string, order_change: string,
+    paths: array(fields({ id: string, source: string, order: array(string),
+      nodes: array(fields({ id: string, stage: string, scope: string, condition: string, operation_ids: array(string) })),
+      rules: array(fields({ id: string, operation_id: string, required_predecessors: array(string),
+        required_successors: array(string), forbidden_before: array(string), conditional_on: string,
+        applicable_tasks: array(string), evidence: string, severity: string })) })),
+    findings: array(fields({ id: string, kind: string, severity: string, operation_ids: array(string),
+      evidence: record(value => string(value) || number(value) || boolean(value)), explanation: string,
+      suggested_action: string })) }),
+  interpretation: fields({ status: string, model: string, message: string,
+    items: array(fields({ recommendation_id: string, explanation: string, limitation: string })) }) });
 const uploadCheck = fields({ session_id: string, filename: string, shape: shapeCheck, columns: array(string), dtypes: record(string), preview: rows });
 const nestedMetric: Check = value => number(value) || array(array(number))(value);
 const nestedCheck: Check = value => fields({ protocol: string, task: string, split_mode: string, scoring_inner: string,
@@ -260,6 +315,9 @@ export function validateResponse(path: string, value: unknown): void {
     "selection-preview": selectionPreviewCheck,
     "dataset-diagnosis": diagnosisCheck,
     "pipeline-explanation": pipelineExplanationCheck,
+    "pipeline-advisor": value => advisorCheck(value) || advisorPreviewCheck(value) || ordinalAdviceCheck(value)
+      || fields({ status: string, preview: advisorPreviewCheck })(value)
+      || (fields({ status: string })(value) && (value as { status: string }).status === "cancelled"),
     preprocess: fields({ input_shape: shapeCheck, train_shape: shapeCheck, test_shape: shapeCheck, full_shape: shapeCheck,
       output_columns: array(string), warnings: array(string), downloads: array(string), worker: fields({ elapsed_seconds: number, peak_rss_bytes: number }) }),
     evaluate: fields({ family: string, scoring: string, folds: number, results: array(fields({ scaler: string, mean: number, std: number, scores: array(number) })) }),

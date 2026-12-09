@@ -1,5 +1,5 @@
 /** Advisory dataset diagnosis. Only the engine owns findings and priorities. */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api, requireDatasetMatch } from "./api";
 import type { Choices, DatasetDiagnosis, Options } from "./api";
 
@@ -43,11 +43,14 @@ export function DatasetDiagnosisPanel({ sessionId, fingerprint, options, choices
 }) {
   const [report, setReport] = useState<DatasetDiagnosis | null>(null);
   const [loading, setLoading] = useState(false);
+  const [interpreting, setInterpreting] = useState(false);
+  const inFlight = useRef(false);
   const [error, setError] = useState("");
 
   async function run(interpret: boolean) {
-    if (loading || busy) return;
-    setLoading(true); setError("");
+    if (inFlight.current || busy) return;
+    inFlight.current = true;
+    setLoading(true); setInterpreting(interpret); setError("");
     try {
       const result = await api<DatasetDiagnosis>("/dataset-diagnosis", {
         session_id: sessionId, dataset_fingerprint: fingerprint, options, choices, interpret,
@@ -56,15 +59,15 @@ export function DatasetDiagnosisPanel({ sessionId, fingerprint, options, choices
       setReport(result);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Diagnostic indisponible. Réessayez.");
-    } finally { setLoading(false); }
+    } finally { inFlight.current = false; setLoading(false); setInterpreting(false); }
   }
 
   return <section className="panel" aria-label="Diagnostic du jeu de données">
     <h2>Diagnostic du jeu de données</h2>
     <p className="muted">AutoPrépa calcule les constats sur les données d’entraînement. L’interprétation locale est facultative et ne modifie jamais le pipeline.</p>
     <div className="diagnosis-actions">
-      <button type="button" disabled={busy || loading} onClick={() => void run(false)}>{loading ? "Calcul en cours…" : report ? "Recalculer le diagnostic" : "Calculer le diagnostic"}</button>
-      {report && <button type="button" disabled={busy || loading} onClick={() => void run(true)}>Interpréter avec Ollama local</button>}
+      <button type="button" disabled={busy || loading} onClick={() => void run(false)}>{loading && !interpreting ? "Calcul en cours…" : report ? "Recalculer le diagnostic" : "Calculer le diagnostic"}</button>
+      {report && <button type="button" disabled={busy || loading} onClick={() => void run(true)}>{interpreting ? "Interprétation Ollama en cours…" : "Interpréter avec Ollama local"}</button>}
     </div>
     {error && <p role="alert" className="notice error">{error}</p>}
     {report && <DiagnosisReport report={report} />}

@@ -759,6 +759,56 @@ def explain_pipeline(path, limit, target, task, options, choices, fingerprint, r
                  list(train.columns), target, task, fingerprint)
 
 
+def advise_pipeline(path, limit, target, task, options, choices, fingerprint,
+                    recommendation_id=None, reservation=None):
+    """Rebuild advice on every request so previews cannot trust a client proposal."""
+    from pipeline_advisor import build, preview
+    development = development_frame(path, limit, reservation)
+    train = recommendation_train_frame(development, target, task, options)
+    analysis = analyze_choices(train, target, processing_options(task, options), choices or {})
+    selected_overrides(analysis, target, choices or {})
+    try:
+        report = build(options, choices or {}, list(train.columns), target, task, fingerprint, analysis)
+        if recommendation_id is None:
+            return report
+        return preview(report, recommendation_id, options, choices or {}, list(train.columns), target, task)
+    except ValueError as exc:
+        raise InputError(str(exc)) from exc
+
+
+def ordinal_advisor_metadata(path, limit, target, task, options, choices, selected,
+                             max_categories=12, max_label_length=80, reservation=None):
+    """Read only the execution training partition for opt-in ordinal advice."""
+    from ordinal_advisor import eligibility
+    development = development_frame(path, limit, reservation)
+    train = recommendation_train_frame(development, target, task, options)
+    analysis = analyze_choices(train, target, processing_options(task, options), choices or {})
+    selected_overrides(analysis, target, choices or {})
+    return eligibility(analysis, train, target, options, choices or {}, selected,
+                       max_categories, max_label_length)
+
+
+def ordinal_advisor_preview(path, limit, target, task, options, choices, fingerprint,
+                            column, order, max_categories=12, max_label_length=80, reservation=None):
+    """Revalidate the full mapping and reuse M8.3's structural preview."""
+    from ordinal_advisor import validate_order
+    from pipeline_advisor import build, preview
+    metadata = ordinal_advisor_metadata(path, limit, target, task, options, choices, [column],
+                                        max_categories, max_label_length, reservation)
+    approved = validate_order(metadata, column, order)
+    development = development_frame(path, limit, reservation)
+    train = recommendation_train_frame(development, target, task, options)
+    analysis = analyze_choices(train, target, processing_options(task, options), choices or {})
+    report = build(options, choices or {}, list(train.columns), target, task, fingerprint, analysis)
+    report["recommendations"].append({"id": "ordinal_order", "option": "ordinal_orders",
+        "proposed_value": {**(options.get("ordinal_orders") or {}), column: approved},
+        "proposed_choices": ({column: {"clean_variants": {"action": "KEEP", "parameters": ""}}}
+                             if options.get("clean_string_values", True) else {}),
+        "benefits": "Ordre sémantique explicite, à vérifier par l'utilisateur.",
+        "risks": "Un ordre incorrect crée des distances artificielles. Les libellés sont conservés sans fusion des variantes pour respecter l'ordre exact."})
+    return preview(report, "ordinal_order", options, choices or {}, list(train.columns), target, task)
+
+
 def selection_preview(path, limit, target, task, options=None, choices=None, reservation=None):
     """Estimate selected output names by fitting on the proposed training split only."""
     frame = development_frame(path, limit, reservation)

@@ -28,12 +28,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from isolated_processing import ProcessLimits, run_isolated
 import web_processing as work
-from web_contracts import AnalysisRequest, EncodingAssistantRequest, DiagnosisRequest, PipelineExplanationRequest, Evaluation, NestedEvaluation, FinalEvaluation, Execute, Preview, SessionRequest, WebOptions, FinalPartitionRequest
+from web_contracts import AnalysisRequest, EncodingAssistantRequest, DiagnosisRequest, PipelineExplanationRequest, PipelineAdvisorRequest, Evaluation, NestedEvaluation, FinalEvaluation, Execute, Preview, SessionRequest, WebOptions, FinalPartitionRequest
 from protocol_contracts import RECIPE_VERSION, PROTOCOL_VERSION
 from experiment_tracking import track_completed
 from encoding_assistant import check_connection, recommend
 from dataset_diagnosis import Diagnosis, interpret
 from pipeline_explainer import interpret as interpret_pipeline
+from pipeline_advisor import interpret as interpret_advisor
 
 LOG = logging.getLogger(__name__)
 MIB = 1024 ** 2
@@ -69,6 +70,7 @@ class Session:
     final_evaluated: bool = False
     final_tracking: dict | None = None
     protected: bool = False
+    advisor_preview: dict | None = None
     lock: Lock = field(default_factory=Lock)
 
 
@@ -435,6 +437,64 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
                               session.dataset_fingerprint,
                               session.final_reservation if session.protected else None, limits=limits)[0]
             return interpret_pipeline(report) if body.interpret else report
+
+    @app.post("/api/pipeline-advisor")
+    def pipeline_advisor(body: PipelineAdvisorRequest):
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            if not session.configured:
+                raise HTTPException(409, "Configurez d'abord la tâche.")
+            if body.cancel:
+                session.advisor_preview = None
+                return {"status": "cancelled"}
+            if body.confirmed and not body.recommendation_id:
+                raise HTTPException(422, "Choisissez une recommandation à confirmer.")
+            if body.confirmed and (session.advisor_preview is None or
+                                   session.advisor_preview["recommendation_id"] != body.recommendation_id):
+                raise HTTPException(409, "Prévisualisez la recommandation avant confirmation.")
+            if body.ordinal_action == "analyze":
+                from ordinal_advisor import analyze as analyze_ordinal
+                if not body.share_category_labels:
+                    return analyze_ordinal([], False)
+                try:
+                    metadata = isolated(work.ordinal_advisor_metadata, session.path, limit,
+                        session.target, session.task, body.options.model_dump(), body.model_dump()["choices"],
+                        body.ordinal_features, body.ordinal_max_categories, body.ordinal_max_label_length,
+                        session.final_reservation if session.protected else None, limits=limits)[0]
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                return analyze_ordinal(metadata, True)
+            if body.ordinal_action == "preview":
+                try:
+                    result = isolated(work.ordinal_advisor_preview, session.path, limit,
+                        session.target, session.task, body.options.model_dump(), body.model_dump()["choices"],
+                        session.dataset_fingerprint, body.ordinal_column, body.ordinal_order,
+                        body.ordinal_max_categories, body.ordinal_max_label_length,
+                        session.final_reservation if session.protected else None, limits=limits)[0]
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                if body.confirmed:
+                    if result != session.advisor_preview:
+                        session.advisor_preview = None
+                        raise HTTPException(409, "La configuration a changé ; recommencez la revue.")
+                    session.advisor_preview = None
+                    return {"status": "confirmed", "preview": result}
+                session.advisor_preview = result
+                return result
+            try:
+                result = isolated(work.advise_pipeline, session.path, limit, session.target, session.task,
+                                  body.options.model_dump(), body.model_dump()["choices"],
+                                  session.dataset_fingerprint, body.recommendation_id,
+                                  session.final_reservation if session.protected else None, limits=limits)[0]
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            if body.confirmed:
+                if result != session.advisor_preview:
+                    session.advisor_preview = None
+                    raise HTTPException(409, "La configuration a changé ; recommencez la revue.")
+                session.advisor_preview = None
+                return {"status": "confirmed", "preview": result}
+            session.advisor_preview = result if body.recommendation_id else None
+            return result if body.recommendation_id else (interpret_advisor(result) if body.interpret else result)
 
     @app.post("/api/selection-preview")
     def selection_preview(body: AnalysisRequest):

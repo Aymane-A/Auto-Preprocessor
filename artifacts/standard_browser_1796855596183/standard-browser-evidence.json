@@ -1,0 +1,444 @@
+{
+  "api_statuses": [
+    [
+      200,
+      "/api/upload"
+    ],
+    [
+      200,
+      "/api/config"
+    ],
+    [
+      200,
+      "/api/eda/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC"
+    ],
+    [
+      200,
+      "/api/eda/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/feature/signal"
+    ],
+    [
+      200,
+      "/api/analyze"
+    ],
+    [
+      200,
+      "/api/capabilities"
+    ],
+    [
+      200,
+      "/api/capabilities"
+    ],
+    [
+      404,
+      "/api/final-result/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC"
+    ],
+    [
+      200,
+      "/api/capabilities"
+    ],
+    [
+      200,
+      "/api/selection-preview"
+    ],
+    [
+      200,
+      "/api/preprocess"
+    ],
+    [
+      200,
+      "/api/evaluate-nested"
+    ],
+    [
+      200,
+      "/api/final-partition"
+    ],
+    [
+      200,
+      "/api/evaluate-final"
+    ],
+    [
+      200,
+      "/api/report/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC"
+    ],
+    [
+      200,
+      "/api/export-excel"
+    ],
+    [
+      200,
+      "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/train"
+    ],
+    [
+      200,
+      "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/test"
+    ],
+    [
+      200,
+      "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/full"
+    ],
+    [
+      200,
+      "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/report_xlsx"
+    ],
+    [
+      200,
+      "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/report_json"
+    ],
+    [
+      200,
+      "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/full_xlsx"
+    ],
+    [
+      200,
+      "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/preprocessor"
+    ]
+  ],
+  "api_requests": [
+    {
+      "method": "POST",
+      "path": "/api/upload",
+      "payload": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/config",
+      "payload": {
+        "session_id": "qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+        "dataset_fingerprint": "0845a978176bfb6ebd0aa54d32e848de57237bdc40dae4b9fe76affc32117cf2",
+        "mode": "supervised",
+        "target": "target",
+        "task": "classification"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/eda/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+      "payload": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/eda/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/feature/signal",
+      "payload": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/analyze",
+      "payload": {
+        "session_id": "qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+        "dataset_fingerprint": "0845a978176bfb6ebd0aa54d32e848de57237bdc40dae4b9fe76affc32117cf2",
+        "options": {
+          "test_size_pct": 20
+        },
+        "choices": {}
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/capabilities",
+      "payload": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/capabilities",
+      "payload": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/final-result/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+      "payload": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/capabilities",
+      "payload": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/selection-preview",
+      "payload": {
+        "session_id": "qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+        "dataset_fingerprint": "0845a978176bfb6ebd0aa54d32e848de57237bdc40dae4b9fe76affc32117cf2",
+        "options": {
+          "test_size_pct": 20
+        },
+        "choices": {}
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/preprocess",
+      "payload": {
+        "session_id": "qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+        "dataset_fingerprint": "0845a978176bfb6ebd0aa54d32e848de57237bdc40dae4b9fe76affc32117cf2",
+        "choices": {},
+        "options": {
+          "test_size_pct": 20
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/evaluate-nested",
+      "payload": {
+        "session_id": "qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+        "dataset_fingerprint": "0845a978176bfb6ebd0aa54d32e848de57237bdc40dae4b9fe76affc32117cf2",
+        "options": {
+          "selection_method": "auto"
+        },
+        "family": "logistic",
+        "outer_folds": 2,
+        "inner_folds": 2,
+        "time_column": null,
+        "group_column": null,
+        "selection_counts": [],
+        "scalers": [],
+        "model_params": [
+          {}
+        ],
+        "time_gap_rows": 0,
+        "tracking": {
+          "enabled": false,
+          "experiment_name": "AutoPrépa"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/final-partition",
+      "payload": {
+        "session_id": "qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+        "dataset_fingerprint": "0845a978176bfb6ebd0aa54d32e848de57237bdc40dae4b9fe76affc32117cf2",
+        "mode": "final_holdout",
+        "split": "row",
+        "seed": 42,
+        "stratify": true,
+        "holdout_fraction": 0.1,
+        "group_column": null,
+        "time_column": null,
+        "time_gap_rows": 0,
+        "version": 1
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/evaluate-final",
+      "payload": {
+        "session_id": "qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+        "dataset_fingerprint": "0845a978176bfb6ebd0aa54d32e848de57237bdc40dae4b9fe76affc32117cf2",
+        "options": {
+          "selection_method": "auto"
+        },
+        "family": "logistic",
+        "outer_folds": 2,
+        "inner_folds": 2,
+        "time_column": null,
+        "group_column": null,
+        "selection_counts": [],
+        "scalers": [],
+        "model_params": [
+          {}
+        ],
+        "time_gap_rows": 0,
+        "tracking": {
+          "enabled": false,
+          "experiment_name": "AutoPrépa"
+        },
+        "protocol": {
+          "session_id": "qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+          "dataset_fingerprint": "0845a978176bfb6ebd0aa54d32e848de57237bdc40dae4b9fe76affc32117cf2",
+          "mode": "final_holdout",
+          "split": "row",
+          "seed": 42,
+          "stratify": true,
+          "holdout_fraction": 0.1,
+          "group_column": null,
+          "time_column": null,
+          "time_gap_rows": 0,
+          "version": 1
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/report/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+      "payload": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/export-excel",
+      "payload": {
+        "session_id": "qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+        "dataset_fingerprint": "0845a978176bfb6ebd0aa54d32e848de57237bdc40dae4b9fe76affc32117cf2"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/train",
+      "payload": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/test",
+      "payload": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/full",
+      "payload": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/report_xlsx",
+      "payload": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/report_json",
+      "payload": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/full_xlsx",
+      "payload": null
+    },
+    {
+      "method": "GET",
+      "path": "/api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/preprocessor",
+      "payload": null
+    }
+  ],
+  "request_failures": [],
+  "console_errors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ],
+  "screenshots": [
+    "01-import-analysis.png",
+    "02-processed.png",
+    "03-final-result.png",
+    "04-step07-exports.png"
+  ],
+  "export_checks": [
+    {
+      "kind": "train",
+      "filename": "train.csv",
+      "bytes": 622
+    },
+    {
+      "kind": "test",
+      "filename": "test.csv",
+      "bytes": 297
+    },
+    {
+      "kind": "full",
+      "filename": "full.csv",
+      "bytes": 892
+    },
+    {
+      "kind": "report_xlsx",
+      "filename": "rapport.xlsx",
+      "bytes": 44844
+    },
+    {
+      "kind": "report_json",
+      "filename": "report.json",
+      "bytes": 102167
+    },
+    {
+      "kind": "full_xlsx",
+      "filename": "dataset_transforme.xlsx",
+      "bytes": 5646
+    },
+    {
+      "kind": "preprocessor",
+      "filename": "preprocesseur.joblib",
+      "bytes": 31213
+    }
+  ],
+  "errors": [],
+  "server_logs": [
+    "INFO:     Started server process [40168]\r\nINFO:     Waiting for application startup.\r\n",
+    "INFO:     Application startup complete.\r\n",
+    "INFO:     Uvicorn running on http://127.0.0.1:62330 (Press CTRL+C to quit)\r\n",
+    "INFO:     127.0.0.1:62347 - \"GET /api/capabilities HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62379 - \"OPTIONS /api/upload HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62379 - \"POST /api/upload HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62379 - \"OPTIONS /api/config HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62380 - \"POST /api/config HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62380 - \"GET /api/eda/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62380 - \"GET /api/eda/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/feature/signal HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62380 - \"OPTIONS /api/analyze HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62380 - \"POST /api/analyze HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62380 - \"GET /api/capabilities HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62380 - \"GET /api/capabilities HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50170 - \"GET /api/final-result/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC HTTP/1.1\" 404 Not Found\r\n",
+    "INFO:     127.0.0.1:62380 - \"GET /api/capabilities HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:62380 - \"OPTIONS /api/selection-preview HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50170 - \"POST /api/selection-preview HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50170 - \"OPTIONS /api/preprocess HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"POST /api/preprocess HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"OPTIONS /api/evaluate-nested HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"POST /api/evaluate-nested HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"OPTIONS /api/final-partition HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50189 - \"POST /api/final-partition HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50189 - \"OPTIONS /api/evaluate-final HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"POST /api/evaluate-final HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"GET /api/report/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"OPTIONS /api/export-excel HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"POST /api/export-excel HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"GET /api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/train HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"GET /api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/test HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"GET /api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/full HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"GET /api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/report_xlsx HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"GET /api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/report_json HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"GET /api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/full_xlsx HTTP/1.1\" 200 OK\r\n",
+    "INFO:     127.0.0.1:50185 - \"GET /api/download/qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC/preprocessor HTTP/1.1\" 200 OK\r\n"
+  ],
+  "standard_config_status": 200,
+  "session_id": "qaFP2kWgtO9mdNEF4G3X86KutxP8-GAC",
+  "processing_status": 200,
+  "processing_shapes": {
+    "input": [
+      80,
+      3
+    ],
+    "train": [
+      33,
+      3
+    ],
+    "test": [
+      15,
+      3
+    ],
+    "full": [
+      48,
+      3
+    ]
+  },
+  "downloads": [
+    "train",
+    "test",
+    "full",
+    "report_xlsx",
+    "report_json",
+    "preprocessor"
+  ],
+  "nested_status": 200,
+  "final_partition_status": 200,
+  "before_final": {
+    "enabled": true,
+    "panel": "Validation croisée imbriquée · résultats calculés\n\nLe prétraitement, la sélection et le modèle sont réajustés dans chaque sous-train. Le score interne choisit la configuration ; les métriques externes évaluent ce choix. Entre 20 et 5 000 cibles renseignées, 16 configurations au plus.\n\nCible : target · fichier courant · type de tâche configuré sur le serveur : classification.\n\nType de tâche\nClassification\nRégression\n\nChanger la tâche revient à l’import pour la confirmer auprès du serveur.\n\nModèle Nested CV\nlinear\nlogistic\ndecision_tree\nrandom_forest\ngradient_boosting\nKNN classification\nsvm\nneural_network\nPlis externes\nPlis internes\nStratégie de validation\nStratifiée\nGroupée\nTemporelle\n\nValidation groupée : choisissez « Groupée » puis une colonne de groupe. Toutes les lignes d’un même groupe restent dans le même pli ; cette colonne est exclue des variables du modèle.\n\nMéthode de sélection\nauto\nvariance\ncorrelation\nkbest\nchi2\nanova\nmutual_info\npercentile\nrfe\nrfecv\nforward\nbackward\nl1\nelastic_net\nselect_from_model\nrandom_forest\nÉchelles à comparer (facultatif)\nnone\nstandard\nrobust\nminmax\nParamètres du modèle · tableau JSON de 1 à 4 objets\n Enregistrer les métriques dans MLflow (facultatif)\n\nUne colonne de groupe est exclue des features ; la colonne temporelle sert uniquement au découpage. Les classes absentes d’un train provoquent une erreur explicite.\n\nLancer la Nested CV\nTest final indépendant\n\nRéservez le test avant de lancer une comparaison ou la Nested CV pour le protocole final. La recherche utilise ensuite uniquement les lignes de développement.\n\nUne exploration antérieure du fichier entier peut avoir influencé vos choix. Réimportez le fichier en mode protégé pour une étude aveugle.\n\nPart du test final (%)\nRéserver le test final\n\nRéservation : 72 lignes de développement · 8 lignes de test · 0 lignes de gap.\n\nCalculer une fois sur le test final\n\nTest final réservé. Les métriques finales restent indisponibles jusqu’au calcul."
+  },
+  "final_elapsed_ms": 6300,
+  "final_evaluation_status": 200,
+  "final_test_rows": 8,
+  "visible_export_labels": [
+    "Train CSV ↓",
+    "Test CSV ↓",
+    "Complet CSV ↓",
+    "Rapport Excel ↓",
+    "Rapport JSON ↓",
+    "Dataset Excel ↓",
+    "Préprocesseur des variables traitées ↓"
+  ],
+  "provenance_unavailable_message": "La provenance du train est indisponible, car aucun rééchantillonnage n’a été appliqué."
+}

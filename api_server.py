@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import sqlite3
 import tempfile
 from threading import Lock
 import time
@@ -71,6 +72,10 @@ class Session:
     final_tracking: dict | None = None
     protected: bool = False
     advisor_preview: dict | None = None
+    evaluation_status: str = "NOT_STARTED"
+    development_selection: dict | None = None
+    frozen_configuration: dict | None = None
+    processing_result: dict | None = None
     lock: Lock = field(default_factory=Lock)
 
 
@@ -83,6 +88,66 @@ class SessionStore:
         self.ttl = ttl
         self.sessions = {}
         self.lock = Lock()
+        self.database = self.root / "sessions.sqlite3"
+        self.root.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.database) as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, state TEXT NOT NULL)")
+
+    def persist(self, key, session):
+        state = {"folder": str(session.folder), "path": str(session.path), "name": session.name,
+            "expires_at": time.time() + max(0, session.expires - time.monotonic()),
+            "dataset_fingerprint": session.dataset_fingerprint, "target": session.target,
+            "task": session.task, "configured": session.configured,
+            "output": str(session.output) if session.output else None, "output_key": session.output_key,
+            "analysis_key": session.analysis_key, "final_reservation": session.final_reservation,
+            "final_protocol": session.final_protocol, "final_evaluated": session.final_evaluated,
+            "final_tracking": session.final_tracking, "protected": session.protected}
+        state["evaluation_status"] = session.evaluation_status
+        state["development_selection"] = session.development_selection
+        state["frozen_configuration"] = session.frozen_configuration
+        state["processing_result"] = session.processing_result
+        with sqlite3.connect(self.database, timeout=30) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("INSERT INTO sessions(id,state) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state",
+                               (key, json.dumps(state, ensure_ascii=False)))
+            connection.commit()
+
+    def restore(self, key):
+        with sqlite3.connect(self.database, timeout=30) as connection:
+            row = connection.execute("SELECT state FROM sessions WHERE id=?", (key,)).fetchone()
+        if row is None:
+            return None
+        state = json.loads(row[0])
+        folder, path = Path(state["folder"]), Path(state["path"])
+        if not folder.is_dir() or not path.is_file() or state["expires_at"] <= time.time():
+            return None
+        session = Session(folder, path, state["name"], time.monotonic() + state["expires_at"] - time.time(),
+            state["dataset_fingerprint"], state["target"], state["task"], state["configured"],
+            Path(state["output"]) if state["output"] else None, state["output_key"], state["analysis_key"],
+            state["final_reservation"], state["final_protocol"], state["final_evaluated"],
+            state["final_tracking"], state["protected"], evaluation_status=state.get("evaluation_status", "NOT_STARTED"))
+        session.development_selection = state.get("development_selection")
+        session.frozen_configuration = state.get("frozen_configuration")
+        session.processing_result = state.get("processing_result")
+        if session.output is not None and not session.output.is_dir():
+            session.output, session.output_key = None, None
+        return session
+
+    def claim_final_evaluation(self, key, session):
+        with sqlite3.connect(self.database, timeout=30) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT state FROM sessions WHERE id=?", (key,)).fetchone()
+            state = json.loads(row[0]) if row else {}
+            if state.get("evaluation_status", "NOT_STARTED") != "NOT_STARTED":
+                connection.rollback()
+                return False
+            state["evaluation_status"] = "IN_PROGRESS"
+            connection.execute("UPDATE sessions SET state=? WHERE id=?",
+                               (json.dumps(state, ensure_ascii=False), key))
+            connection.commit()
+        session.evaluation_status = "IN_PROGRESS"
+        return True
 
     def clean(self):
         """Remove expired directories when they have no active reader or writer."""
@@ -101,6 +166,10 @@ class SessionStore:
         with self.lock:
             session = self.sessions.get(key)
             if session is None:
+                session = self.restore(key)
+                if session is not None:
+                    self.sessions[key] = session
+            if session is None:
                 raise HTTPException(404, "Session introuvable ou expirée. Importez à nouveau le fichier.")
             if not session.lock.acquire(blocking=False):
                 raise HTTPException(409, "Une opération est déjà en cours pour cette session.")
@@ -112,6 +181,7 @@ class SessionStore:
             yield session
         finally:
             session.expires = time.monotonic() + self.ttl
+            self.persist(key, session)
             session.lock.release()
 
 
@@ -228,7 +298,7 @@ def isolated(function, *args, limits):
     return result, {"elapsed_seconds": round(usage.elapsed_seconds, 3), "peak_rss_bytes": usage.peak_rss_bytes}
 
 
-def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
+def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None, storage_root=None):
     """Build the local API with configurable storage and worker budgets."""
     limit = max_table_bytes if max_table_bytes is not None else int(os.getenv("AUTOPREP_MAX_TABLE_MB", "200")) * MIB
     limits = limits or ProcessLimits(int(os.getenv("AUTOPREP_WORKER_MB", "2048")) * MIB,
@@ -236,32 +306,34 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
     if limit <= 0 or ttl <= 0:
         raise ValueError("Les limites d'import et de session doivent être positives.")
 
+    durable_root = Path(storage_root or os.getenv("AUTOPREP_DATA_DIR", Path.cwd() / ".autoprepa-data"))
+
     @asynccontextmanager
     async def lifespan(app):
         """Own all dataset storage and run periodic expiry cleanup."""
-        with tempfile.TemporaryDirectory(prefix="autoprep-web-") as root:
-            app.state.store = SessionStore(Path(root), ttl)
-            LOG.info("AutoPrépa PID %s — API chargée ; cache descriptif partagé ; délai worker %.0f s.",
-                     os.getpid(), limits.timeout_seconds)
+        durable_root.mkdir(parents=True, exist_ok=True)
+        app.state.store = SessionStore(durable_root, ttl)
+        LOG.info("AutoPrépa PID %s — API chargée ; cache descriptif partagé ; délai worker %.0f s.",
+                 os.getpid(), limits.timeout_seconds)
 
-            async def sweep():
-                """Remove idle uploads even when there is no incoming traffic."""
-                while True:
-                    await asyncio.sleep(min(30, ttl))
-                    await run_in_threadpool(app.state.store.clean)
+        async def sweep():
+            """Remove idle uploads even when there is no incoming traffic."""
+            while True:
+                await asyncio.sleep(min(30, ttl))
+                await run_in_threadpool(app.state.store.clean)
 
-            task = asyncio.create_task(sweep())
-            try:
-                yield
-            finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+        task = asyncio.create_task(sweep())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
     app = FastAPI(title="Auto-Préprocesseur local", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     app.add_middleware(CORSMiddleware, allow_origins=[ORIGIN_DEV], allow_methods=["GET", "POST", "DELETE"],
-                       allow_headers=["Content-Type"])
+                       allow_headers=["Content-Type"], expose_headers=["Content-Disposition"])
 
     @app.middleware("http")
     async def local_origin(request, call_next):
@@ -291,8 +363,10 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
             path, name = await stream_upload(request, folder, limit)
             result, usage = await run_in_threadpool(lambda: isolated(work.upload_summary, path, limit, protected, limits=limits))
             with store.lock:
-                store.sessions[key] = Session(folder, path, name, time.monotonic() + ttl,
-                                              result["dataset_fingerprint"], protected=protected)
+                session = Session(folder, path, name, time.monotonic() + ttl,
+                                  result["dataset_fingerprint"], protected=protected)
+                store.sessions[key] = session
+                store.persist(key, session)
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             raise
@@ -312,7 +386,7 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
                 raise HTTPException(422, "Le protocole protégé exige une cible, une tâche explicite et un découpage final.")
             if not session.protected and body.final_protocol is not None:
                 raise HTTPException(422, "Ce fichier a été importé en mode standard ; réimportez-le en mode protégé.")
-            if session.final_evaluated:
+            if session.final_evaluated or session.evaluation_status != "NOT_STARTED":
                 raise HTTPException(409, "Le test final a déjà été évalué ; importez à nouveau le fichier.")
             isolated(work.validate_config, session.path, limit, body.target, body.task, limits=limits)
             protocol = body.final_protocol.model_dump(exclude={"session_id", "dataset_fingerprint"}) if body.final_protocol else None
@@ -558,13 +632,95 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
                 {**body.model_dump(), "task": session.task}, body.tracking.model_dump())
             return result
 
+    def protected_evaluation_signature(body):
+        payload = body.model_dump(exclude={"session_id", "dataset_fingerprint", "tracking", "protocol"})
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False,
+                                         separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    @app.post("/api/protected/model-selection")
+    def protected_model_selection(body: NestedEvaluation):
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            if session.frozen_configuration or session.evaluation_status != "NOT_STARTED":
+                raise HTTPException(409, "La configuration est figée ou l’évaluation finale a commencé.")
+            if not session.protected or session.final_reservation is None or session.output is None:
+                raise HTTPException(409, "Terminez le traitement de développement après réservation avant la sélection du modèle.")
+            reserved = session.final_protocol
+            if (body.group_column != reserved["group_column"] or body.time_column != reserved["time_column"]
+                    or body.time_gap_rows != reserved["time_gap_rows"]):
+                raise HTTPException(422, "La validation doit respecter le protocole réservé.")
+            result = isolated(work.evaluate_nested, session.path, limit, session.target, session.task,
+                body.options.model_dump(), body.family, body.outer_folds, body.inner_folds,
+                body.time_column, body.group_column, body.selection_counts, body.scalers,
+                body.model_params, body.time_gap_rows, session.final_reservation, limits=limits)[0]
+            signature = protected_evaluation_signature(body)
+            session.development_selection = {"fingerprint": signature, "result": result,
+                "request": body.model_dump(),
+                "dataset_fingerprint": session.dataset_fingerprint,
+                "protocol_fingerprint": session.final_reservation["protocol_fingerprint"]}
+            session.frozen_configuration = None
+            return {"status": "completed", "configuration_fingerprint": signature, "result": result}
+
+    @app.post("/api/protected/freeze")
+    def freeze_protected_configuration(body: NestedEvaluation):
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            signature = protected_evaluation_signature(body)
+            selected = session.development_selection
+            if (not session.protected or session.final_reservation is None or session.output is None
+                    or not selected or selected["fingerprint"] != signature
+                    or selected["dataset_fingerprint"] != session.dataset_fingerprint
+                    or selected["protocol_fingerprint"] != session.final_reservation["protocol_fingerprint"]):
+                raise HTTPException(409, "La sélection du modèle doit être terminée avec la configuration actuelle.")
+            if session.frozen_configuration:
+                if session.frozen_configuration.get("fingerprint") == signature:
+                    return {"status": "frozen", "configuration_fingerprint": signature,
+                            "integrity": session.frozen_configuration["integrity"]}
+                raise HTTPException(409, "La configuration finale est déjà figée et ne peut pas être modifiée.")
+            frozen = {"fingerprint": signature, "dataset_fingerprint": session.dataset_fingerprint,
+                "protocol_fingerprint": session.final_reservation["protocol_fingerprint"],
+                "target": session.target, "task": session.task,
+                "selected_configuration": selected["result"]}
+            frozen["integrity"] = hashlib.sha256(json.dumps(frozen, sort_keys=True,
+                ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+            session.frozen_configuration = frozen
+            return {"status": "frozen", "configuration_fingerprint": signature,
+                    "integrity": frozen["integrity"]}
+
+    @app.get("/api/protected/state/{session_id}")
+    def protected_workflow_state(session_id: str):
+        with app.state.store.use(session_id) as session:
+            if not session.protected:
+                raise HTTPException(409, "Cette route est réservée aux sessions protégées.")
+            return {"processed": session.output is not None and session.output.is_dir(),
+                    "selection": session.development_selection,
+                    "frozen": session.frozen_configuration,
+                    "processing_result": session.processing_result,
+                    "reservation": session.final_reservation,
+                    "protocol": session.final_protocol,
+                    "target": session.target,
+                    "task": session.task,
+                    "evaluation_status": session.evaluation_status}
+
     @app.post("/api/evaluate-final")
     def evaluate_final(body: FinalEvaluation):
         with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
-            if session.final_evaluated:
+            if session.final_evaluated or session.evaluation_status != "NOT_STARTED":
                 raise HTTPException(409, "Le test final a déjà été évalué dans cette session. Importez à nouveau pour une nouvelle étude.")
             if session.final_reservation is None or session.final_protocol != body.protocol.model_dump(exclude={"session_id", "dataset_fingerprint"}):
                 raise HTTPException(409, "Réservez le test final avec ce protocole avant le calcul.")
+            if session.protected:
+                frozen = session.frozen_configuration
+                signature = protected_evaluation_signature(body)
+                if not frozen or frozen.get("fingerprint") != signature:
+                    raise HTTPException(409, "La configuration finale doit être sélectionnée et figée avant l’évaluation.")
+                integrity_payload = {key: value for key, value in frozen.items() if key != "integrity"}
+                integrity = hashlib.sha256(json.dumps(integrity_payload, sort_keys=True,
+                    ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+                if (integrity != frozen.get("integrity") or frozen.get("dataset_fingerprint") != session.dataset_fingerprint
+                        or frozen.get("protocol_fingerprint") != session.final_reservation["protocol_fingerprint"]
+                        or frozen.get("target") != session.target or frozen.get("task") != session.task):
+                    raise HTTPException(409, "L’intégrité de la configuration figée n’est plus valide.")
+            if not app.state.store.claim_final_evaluation(body.session_id, session):
+                raise HTTPException(409, "L’évaluation finale a déjà été démarrée ; une nouvelle tentative est interdite.")
             result = isolated(work.evaluate_final, session.path, limit, session.target, session.task,
                             body.options.model_dump(), body.family, body.outer_folds, body.inner_folds,
                             body.time_column, body.group_column, body.selection_counts, body.scalers,
@@ -575,6 +731,7 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
             pending.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False), encoding="utf-8")
             pending.replace(session.folder / "final_evaluation.json")
             session.final_evaluated = True
+            session.evaluation_status = "COMPLETED"
             session.final_tracking = track_completed("final_holdout", result,
                 {**body.model_dump(), "task": session.task}, body.tracking.model_dump())
             result["tracking"] = session.final_tracking
@@ -660,6 +817,31 @@ def create_app(*, max_table_bytes=None, ttl=1800, limits=None, frontend=None):
             LOG.info("Prétraitement terminé : worker %.3f s, pic %s octets ; étapes réelles %s",
                      usage["elapsed_seconds"], usage["peak_rss_bytes"], json.dumps(result.get("timings", {})))
             return {**result, "worker": usage}
+
+    @app.post("/api/process-development")
+    def process_development(body: Execute):
+        """Process only reserved development rows for a protected session."""
+        with app.state.store.use(body.session_id, expected_fingerprint=body.dataset_fingerprint) as session:
+            if not session.protected or session.final_reservation is None:
+                raise HTTPException(409, "Cette opération exige une réservation protégée valide.")
+            payload = body.model_dump(exclude={"session_id", "dataset_fingerprint"})
+            key = hashlib.sha256(json.dumps([session.dataset_fingerprint, session.target,
+                session.task, payload, session.final_reservation["protocol_fingerprint"]],
+                sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+            output = Path(tempfile.mkdtemp(prefix="development-export-", dir=session.folder))
+            try:
+                result, usage = isolated(work.execute_development, session.path, limit,
+                    session.target, session.task, body.options.model_dump(),
+                    body.model_dump()["choices"], output, session.name,
+                    session.final_reservation, session.folder / "analysis.joblib", limits=limits)
+            except BaseException:
+                shutil.rmtree(output, ignore_errors=True)
+                raise
+            if session.output:
+                shutil.rmtree(session.output, ignore_errors=True)
+            session.output, session.output_key = output, key
+            session.processing_result = {**result, "worker": usage}
+            return session.processing_result
 
     @app.get("/api/report/{session_id}")
     def report(session_id: str):

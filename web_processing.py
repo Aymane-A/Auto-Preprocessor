@@ -8,6 +8,7 @@ import hashlib
 import time
 import shutil
 import calendar
+import tempfile
 from dataclasses import fields
 from pathlib import Path
 
@@ -1488,6 +1489,27 @@ def execute(path, limit, target, task, options, choices, output, dataset_name, a
                       "full_shape": summary["Dimensions complètes"], "output_columns": train.columns,
                       "warnings": warnings, "timings": timings,
                       "downloads": [kind for kind, filename in DOWNLOADS.items() if (output / filename).is_file()]})
+
+
+def execute_development(path, limit, target, task, options, choices, output, dataset_name,
+                        reservation, artifact=None):
+    """Run the established executor against a materialized development-only dataset."""
+    source = load_frame(path, limit)
+    if dataset_fingerprint(source) != reservation.get("dataset_fingerprint"):
+        raise InputError("Le fichier a changé depuis la réservation finale.")
+    development = development_frame(path, limit, reservation)
+    development_fingerprint = dataset_fingerprint(development)
+    with tempfile.TemporaryDirectory(prefix="development-") as temporary:
+        scoped_path = Path(temporary) / (Path(dataset_name).stem + ".csv")
+        development.to_csv(scoped_path, index=False)
+        result = execute(scoped_path, limit, target, task, options, choices, output,
+                         dataset_name, artifact)
+    result["development_dataset_fingerprint"] = development_fingerprint
+    result["dataset_fingerprint"] = reservation["dataset_fingerprint"]
+    result["scope"] = "development"
+    result["protected_holdout_rows_in_scope"] = 0
+    result["source_dataset_fingerprint"] = reservation["dataset_fingerprint"]
+    return result
 
 
 def evaluate(path, limit, target, task, options, family, folds, time_column, candidates, model_params=None, reservation=None):

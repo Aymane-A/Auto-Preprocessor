@@ -1,0 +1,628 @@
+{
+  "backend_restarts": 2,
+  "api_statuses": [
+    [
+      200,
+      "/api/upload"
+    ],
+    [
+      200,
+      "/api/config"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      200,
+      "/api/eda/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      409,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      200,
+      "/api/eda/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/feature/target"
+    ],
+    [
+      200,
+      "/api/analyze"
+    ],
+    [
+      200,
+      "/api/capabilities"
+    ],
+    [
+      200,
+      "/api/capabilities"
+    ],
+    [
+      200,
+      "/api/capabilities"
+    ],
+    [
+      200,
+      "/api/selection-preview"
+    ],
+    [
+      200,
+      "/api/process-development"
+    ],
+    [
+      200,
+      "/api/protected/model-selection"
+    ],
+    [
+      200,
+      "/api/protected/freeze"
+    ],
+    [
+      200,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      200,
+      "/api/capabilities"
+    ],
+    [
+      200,
+      "/api/capabilities"
+    ],
+    [
+      200,
+      "/api/eda/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      200,
+      "/api/eda/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/feature/target"
+    ],
+    [
+      200,
+      "/api/protected/state/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      200,
+      "/api/capabilities"
+    ],
+    [
+      200,
+      "/api/capabilities"
+    ],
+    [
+      200,
+      "/api/eda/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      200,
+      "/api/eda/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/feature/target"
+    ],
+    [
+      200,
+      "/api/evaluate-final"
+    ],
+    [
+      200,
+      "/api/report/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja"
+    ],
+    [
+      200,
+      "/api/export-excel"
+    ],
+    [
+      200,
+      "/api/download/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/train"
+    ],
+    [
+      200,
+      "/api/download/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/test"
+    ],
+    [
+      200,
+      "/api/download/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/full"
+    ],
+    [
+      200,
+      "/api/download/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/train_provenance"
+    ],
+    [
+      200,
+      "/api/download/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/report_xlsx"
+    ],
+    [
+      200,
+      "/api/download/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/report_json"
+    ],
+    [
+      200,
+      "/api/download/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/full_xlsx"
+    ],
+    [
+      200,
+      "/api/download/xp5L1pHJHn2Le9tW25q2DN77crS5x_ja/preprocessor"
+    ]
+  ],
+  "screenshots": [
+    "00-initial.png",
+    "01-reserved.png",
+    "02-processed.png",
+    "03-frozen.png",
+    "04-reloaded.png",
+    "05-restarted.png",
+    "06-final.png"
+  ],
+  "leaked_sentinels": [],
+  "errors": [],
+  "initial_controls": [
+    {
+      "tag": "BUTTON",
+      "type": "button",
+      "text": "01\nImport des données\nÉtape active",
+      "aria": "",
+      "label": ""
+    },
+    {
+      "tag": "BUTTON",
+      "type": "button",
+      "text": "02\nAnalyse statistique\nÀ venir",
+      "aria": "",
+      "label": ""
+    },
+    {
+      "tag": "BUTTON",
+      "type": "button",
+      "text": "03\nRecommandations\nÀ venir",
+      "aria": "",
+      "label": ""
+    },
+    {
+      "tag": "BUTTON",
+      "type": "button",
+      "text": "04\nConfiguration\nÀ venir",
+      "aria": "",
+      "label": ""
+    },
+    {
+      "tag": "BUTTON",
+      "type": "button",
+      "text": "05\nFeature Engineering\nÀ venir",
+      "aria": "",
+      "label": ""
+    },
+    {
+      "tag": "BUTTON",
+      "type": "button",
+      "text": "06\nAperçu et traitement\nÀ venir",
+      "aria": "",
+      "label": ""
+    },
+    {
+      "tag": "BUTTON",
+      "type": "button",
+      "text": "07\nExport des résultats\nÀ venir",
+      "aria": "",
+      "label": ""
+    },
+    {
+      "tag": "INPUT",
+      "type": "checkbox",
+      "text": "",
+      "aria": "",
+      "label": " Étude protégée : réserver le test final avant l’exploration"
+    },
+    {
+      "tag": "INPUT",
+      "type": "file",
+      "text": "",
+      "aria": "Fichier source",
+      "label": "Déposer un fichier ou parcourir\nCSV, TSV, TXT, Excel, JSON ou Parquet"
+    },
+    {
+      "tag": "INPUT",
+      "type": "radio",
+      "text": "",
+      "aria": "",
+      "label": "Supervisé"
+    },
+    {
+      "tag": "INPUT",
+      "type": "radio",
+      "text": "",
+      "aria": "",
+      "label": "Non supervisé"
+    },
+    {
+      "tag": "SELECT",
+      "type": "select-one",
+      "text": "Choisir la cible",
+      "aria": "",
+      "label": "Colonne cible\nChoisir la cible"
+    },
+    {
+      "tag": "SELECT",
+      "type": "select-one",
+      "text": "Détection automatique\nClassification\nRégression",
+      "aria": "",
+      "label": "Type de tâche\nDétection automatique\nClassification\nRégression"
+    },
+    {
+      "tag": "BUTTON",
+      "type": "submit",
+      "text": "Valider et explorer",
+      "aria": "",
+      "label": ""
+    }
+  ],
+  "session_id": "xp5L1pHJHn2Le9tW25q2DN77crS5x_ja",
+  "dataset_fingerprint": "70089fc167187736cd8a7876fde134c6d9c6c83d268d3f64ca0177b4be5c6c49",
+  "reservation_rows": 8,
+  "processing_rows": 72,
+  "processing_train_rows": 65,
+  "processing_test_rows": 15,
+  "processing_full_rows": 80,
+  "imbalance_method": "random_over",
+  "synthetic_rows": 8,
+  "development_dataset_fingerprint": "e9aae2c5d46314abd8d30d836cef59cb64c687c65bafa3401e9159c8115cd2b8",
+  "final_before_freeze_status": 409,
+  "after_reload_panel": "Validation croisée imbriquée · résultats calculés\n\nLe prétraitement, la sélection et le modèle sont réajustés dans chaque sous-train. Le score interne choisit la configuration ; les métriques externes évaluent ce choix. Entre 20 et 5 000 cibles renseignées, 16 configurations au plus.\n\nCible : target · fichier courant · type de tâche configuré sur le serveur : classification.\n\nType de tâche\nClassification\nRégression\n\nChanger la tâche revient à l’import pour la confirmer auprès du serveur.\n\nModèle Nested CV\nlinear\nlogistic\ndecision_tree\nrandom_forest\ngradient_boosting\nKNN classification\nsvm\nneural_network\nPlis externes\nPlis internes\nStratégie de validation\nStratifiée\nGroupée\nTemporelle\n\nValidation groupée : choisissez « Groupée » puis une colonne de groupe. Toutes les lignes d’un même groupe restent dans le même pli ; cette colonne est exclue des variables du modèle.\n\nColonne temporelle\nChoisir une colonne\nsignal\ntime\nprotected_marker\nMéthode de sélection\nauto\nvariance\ncorrelation\nkbest\nchi2\nanova\nmutual_info\npercentile\nrfe\nrfecv\nforward\nbackward\nl1\nelastic_net\nselect_from_model\nrandom_forest\nÉchelles à comparer (facultatif)\nnone\nstandard\nrobust\nminmax\nParamètres du modèle · tableau JSON de 1 à 4 objets\nLignes de gap temporel\n Enregistrer les métriques dans MLflow (facultatif)\n\nUne colonne de groupe est exclue des features ; la colonne temporelle sert uniquement au découpage. Les classes absentes d’un train provoquent une erreur explicite.\n\nSélectionner le modèle sur le développement\nExporter les résultats Nested CV (JSON)\n\nConfiguration figée · f8683d2bcd2b\n\nConfiguration figée\n\nRésultat calculé et validation externe réalisée sur les données de cette exécution. Les scores internes choisissent une configuration ; les plis externes évaluent ce choix sur des lignes écartées de cet ajustement. Les moyennes et écarts-types sont descriptifs. Les plis répétés partagent des observations et sont dépendants : aucune supériorité générale ni incertitude indépendante n’est validée ici.\n\nProtocole demandé : 2 plis externes ; 2 plis internes. Ces trois niveaux ont des rôles distincts.\n\nRésultat temporel descriptif. La disponibilité réelle des variables à l’instant de prédiction n’est pas vérifiée par ce découpage. Sans snapshots historiques ou journal horodaté, aucune performance de prévision opérationnelle n’est validée.\n\nRésultats des plis externes\n\n2 plis · 48 observations évaluées · 24 non évaluées · découpage time · modèle logistic · sélection auto\n\nPositions non évaluées : 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23\n\nMoyenne et écart-type descriptifs des plis externes\nMétrique\tMoyenne\tÉcart-type\tPlis\nAccuracy\t0,75\t0\t2\nBalanced accuracy\t0,5\t0\t2\nF1\t0\t0\t2\nPR-AUC\t0,28090798\t0,014466818\t2\nPrécision\t0\t0\t2\nRappel\t0\t0\t2\nROC-AUC\t0,52777778\t0,05237828\t2\nMétriques globales sur les prédictions externes\nMétrique\tValeur sur les prédictions externes\nAccuracy\t0,75\nBalanced accuracy\t0,5\nPrécision\t0\nRappel\t0\nF1\t0\nROC-AUC\t0,52314815\nPR-AUC\t0,26440463\nPli externe 1 · 24 observations · 1 features\nPli externe 2 · 24 observations · 1 features\nTest final indépendant\n\nLe test final a été réservé avant l'exploration ; cette session n'expose que le développement pour les choix de modèle.\n\nRéservation : 72 lignes de développement · 8 lignes de test · 0 lignes de gap.\n\nCalculer une fois sur le test final\n\nTest final réservé à l'import ; métriques finales indisponibles.",
+  "after_reload_buttons": [
+    "Sélectionner le modèle sur le développement",
+    "Exporter les résultats Nested CV (JSON)",
+    "Configuration figée",
+    "Calculer une fois sur le test final"
+  ],
+  "reload_restored": true,
+  "before_restart_state_statuses": [
+    200
+  ],
+  "after_restart_state_statuses": [
+    200
+  ],
+  "restart_restored": true,
+  "final_result": {
+    "status": "completed",
+    "protocol": "final_holdout_evaluation",
+    "dataset_fingerprint": "70089fc167187736cd8a7876fde134c6d9c6c83d268d3f64ca0177b4be5c6c49",
+    "protocol_fingerprint": "cf0efdc827a9a6d6832fb84c68557c46c16dd72cfa1ce7d59e40b95bf1dbbcde",
+    "configuration_fingerprint": "354cbb76e03777635e39ecd7a17aefdaef35b1a50145257877d81c93c9c5f8ad",
+    "target": "target",
+    "task": "classification",
+    "family": "logistic",
+    "selected_config": {
+      "preprocessing": {},
+      "model": {}
+    },
+    "effective_model_params": {},
+    "development_row_count": 72,
+    "final_test_row_count": 8,
+    "development_positions": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71
+    ],
+    "final_test_positions": [
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79
+    ],
+    "split": "time",
+    "seed": 42,
+    "cv_structure": {
+      "outer_folds": 2,
+      "inner_folds": 2,
+      "time_gap_rows": 0
+    },
+    "development_cv_metrics": {
+      "accuracy": 0.75,
+      "balanced_accuracy": 0.5,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "roc_auc": 0.5231481481481483,
+      "pr_auc": 0.264404631316396
+    },
+    "final_test_metrics": {
+      "accuracy": 0.75,
+      "balanced_accuracy": 0.5,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "roc_auc": 0.5,
+      "pr_auc": 0.25
+    },
+    "final_test_class_profile": {
+      "counts": {
+        "0": 6,
+        "1": 2
+      },
+      "minority_ratio": 0.25,
+      "imbalance_ratio": 3,
+      "level": null
+    },
+    "predictions": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "targets": [
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0
+    ],
+    "prediction_scores": [
+      0.3285555132966004,
+      0.3285555132966004,
+      0.3285555132966004,
+      0.3285555132966004,
+      0.3285555132966004,
+      0.3285555132966004,
+      0.3285555132966004,
+      0.3285555132966004
+    ],
+    "selected_features": [
+      "signal"
+    ],
+    "resampling": {
+      "method": "random_over",
+      "requested_method": "random_over",
+      "categorical_columns": [],
+      "before": {
+        "counts": {
+          "0": 54,
+          "1": 18
+        },
+        "minority_ratio": 0.25,
+        "imbalance_ratio": 3,
+        "level": null
+      },
+      "after": {
+        "counts": {
+          "0": 54,
+          "1": 27
+        },
+        "minority_ratio": 0.3333333333333333,
+        "imbalance_ratio": 2,
+        "level": null
+      },
+      "synthetic_rows": 0,
+      "duplicated_rows": 9,
+      "sampled_rows": 0,
+      "warnings": [],
+      "class_weight": null,
+      "k_neighbors_used": null,
+      "seconds": 0.0032751000253483653
+    },
+    "warnings": [
+      "Le test final ne doit pas servir à modifier la configuration après ce calcul."
+    ],
+    "tracking": {
+      "status": "disabled",
+      "message": "",
+      "run_id": null
+    }
+  },
+  "second_evaluation_status": 409,
+  "excel_prepare_status": 200,
+  "export_checks": [
+    {
+      "kind": "train",
+      "status": "downloaded",
+      "filename": "train.csv",
+      "bytes": 3982
+    },
+    {
+      "kind": "test",
+      "status": "downloaded",
+      "filename": "test.csv",
+      "bytes": 1042
+    },
+    {
+      "kind": "full",
+      "status": "downloaded",
+      "filename": "full.csv",
+      "bytes": 4896
+    },
+    {
+      "kind": "train_provenance",
+      "status": "downloaded",
+      "filename": "train_provenance.csv",
+      "bytes": 100
+    },
+    {
+      "kind": "report_xlsx",
+      "status": "downloaded",
+      "filename": "rapport.xlsx",
+      "bytes": 49905
+    },
+    {
+      "kind": "report_json",
+      "status": "downloaded",
+      "filename": "report.json",
+      "bytes": 136365
+    },
+    {
+      "kind": "full_xlsx",
+      "status": "downloaded",
+      "filename": "dataset_transforme.xlsx",
+      "bytes": 8063
+    },
+    {
+      "kind": "preprocessor",
+      "status": "downloaded",
+      "filename": "preprocesseur.joblib",
+      "bytes": 38150
+    }
+  ],
+  "visible_export_labels": [
+    "Train CSV ↓",
+    "Test CSV ↓",
+    "Complet CSV ↓",
+    "Provenance du train CSV ↓",
+    "Rapport Excel ↓",
+    "Rapport JSON ↓",
+    "Dataset Excel ↓",
+    "Préprocesseur des variables traitées ↓"
+  ],
+  "export_rows": {
+    "train": 65,
+    "test": 15,
+    "full": 80,
+    "train_provenance": 8
+  }
+}

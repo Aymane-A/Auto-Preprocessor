@@ -330,13 +330,16 @@ export function ExecutionPanel({ sessionId, busy, runDisabled = false, result, o
         <Metric label="Test" value={result.test_shape} /><Metric label="Complet" value={result.full_shape} />
       </div>
       <p className="muted">Processus isolé en {display(result.worker.elapsed_seconds)} s, pic de {display(result.worker.peak_rss_bytes / 1024 ** 2)} Mio</p>
-      {result.imbalance && <section><h3>Rééquilibrage du train</h3><p>Méthode : {result.imbalance.method}. Train avant : {classCounts(result.imbalance.before.counts)} ; train après : {classCounts(result.imbalance.after.counts)} ; test intact : {classCounts(result.imbalance.test.counts)}. {result.imbalance.synthetic_rows} lignes synthétiques.</p></section>}
+      {result.imbalance && <section><h3>Rééquilibrage du train</h3><p>Méthode : {result.imbalance.method}. Train avant : {classCounts(result.imbalance.before.counts)} ; train après : {classCounts(result.imbalance.after.counts)} ; test intact : {classCounts(result.imbalance.test.counts)}. {result.imbalance.synthetic_rows + (result.imbalance.duplicated_rows ?? 0)} lignes ajoutées (synthétiques ou dupliquées).</p></section>}
       {result.warnings.length > 0 && <details open><summary>Notes et avertissements ({result.warnings.length})</summary>
         <ul>{result.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul></details>}
       <details><summary>Colonnes de sortie ({result.output_columns.length})</summary>
         <p>{result.output_columns.join(" · ")}</p></details>
       <div className="downloads">{exports.filter(([key]) => result.downloads.includes(key)).map(([key, label]) =>
         <button key={key} disabled={busy || !onDownload} className={key === "report_xlsx" ? "primary" : "button"} onClick={() => onDownload?.(key)}>{label} ↓</button>)}</div>
+      {!result.downloads.includes("train_provenance") && <p className="muted" role="status">
+        La provenance du train est indisponible, car aucun rééchantillonnage n’a été appliqué.
+      </p>}
     </section>}
   </>;
 }

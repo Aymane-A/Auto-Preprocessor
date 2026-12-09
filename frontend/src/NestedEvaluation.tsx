@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api, ApiError, requireDatasetMatch } from "./api";
-import type { Capabilities, FinalPartition, FinalPartitionRequest, FinalResult, NestedRequest, NestedResult, Options, Row } from "./api";
+import type { Capabilities, FinalPartition, FinalPartitionRequest, FinalResult, NestedRequest, NestedResult, Options, Row, ProtectedWorkflowState } from "./api";
 import { DataTable } from "./components";
 import { KnnFields, defaultKnnModel, validateKnnSettings } from "./KnnSettings";
 
@@ -159,9 +159,11 @@ export function NestedResults({ result, selectionMethod, family, request }: { re
   </div>;
 }
 
-export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, target, task, options, busy, initialReservation, reservedProtocol, onTaskChange }: {
+export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, target, task, options, busy, initialReservation, reservedProtocol, protectedState, protectedMode = false, processingComplete = false, onTaskChange }: {
   sessionId: string; datasetFingerprint?: string; columns: string[]; target: string; task: string; options: Options; busy: boolean;
   initialReservation?: FinalPartition | null; reservedProtocol?: FinalPartitionRequest | null;
+  protectedState?: ProtectedWorkflowState | null;
+  protectedMode?: boolean; processingComplete?: boolean;
   onTaskChange: (task: "classification" | "regression") => void;
 }) {
   const [catalog, setCatalog] = useState<Capabilities | null>(null);
@@ -184,6 +186,9 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
   const [reservation, setReservation] = useState<FinalPartition | null>(initialReservation ?? null);
   const [finalResult, setFinalResult] = useState<FinalResult | null>(null);
   const [finalConsumed, setFinalConsumed] = useState(false);
+  const [configurationFrozen, setConfigurationFrozen] = useState(false);
+  const [developmentProcessed, setDevelopmentProcessed] = useState(processingComplete);
+  const [protectedStageStatus, setProtectedStageStatus] = useState("");
   const [finalMessage, setFinalMessage] = useState(initialReservation ? "Test final réservé à l'import ; métriques finales indisponibles." : "Test final non évalué.");
   const [holdoutPercent, setHoldoutPercent] = useState(reservedProtocol ? reservedProtocol.holdout_fraction * 100 : 10);
   const [timeGapRows, setTimeGapRows] = useState(reservedProtocol?.time_gap_rows ?? 0);
@@ -201,6 +206,19 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
     initialized.current = true; setError(""); setLoading(false);
   }, [sessionId, datasetFingerprint, target, task, options, initialReservation, reservedProtocol]);
   useEffect(() => {
+    if (!protectedMode || !protectedState) return;
+    if (protectedState.selection?.result) {
+      setResult(protectedState.selection.result);
+      setLastRequest(protectedState.selection.request);
+      setProtectedStageStatus("Sélection de modèle restaurée depuis le serveur.");
+    }
+    setDevelopmentProcessed(protectedState.processed);
+    setConfigurationFrozen(!!protectedState.frozen);
+    if (protectedState.frozen) setProtectedStageStatus(`Configuration figée · ${protectedState.frozen.fingerprint.slice(0, 12)}`);
+    if (protectedState.evaluation_status === "COMPLETED") setFinalConsumed(true);
+  }, [protectedMode, sessionId, protectedState]);
+  useEffect(() => {
+    if (protectedMode && protectedState?.evaluation_status !== "COMPLETED") return;
     let cancelled = false;
     api<FinalResult>(`/final-result/${encodeURIComponent(sessionId)}`).then(stored => {
       if (cancelled || stored.status !== "completed" || stored.dataset_fingerprint !== datasetFingerprint) return;
@@ -209,7 +227,7 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
     }).catch(reason => { if (!cancelled && !(reason instanceof ApiError && reason.status === 404))
       setError(reason instanceof Error ? reason.message : "Vérification du test final indisponible."); });
     return () => { cancelled = true; };
-  }, [sessionId, datasetFingerprint]);
+  }, [sessionId, datasetFingerprint, protectedMode, protectedState?.evaluation_status]);
   useEffect(() => () => { requestVersion.current += 1; }, []);
   useEffect(() => {
     let cancelled = false;
@@ -253,6 +271,7 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!catalog || loading) return;
+    if (protectedMode && !(processingComplete || developmentProcessed)) { setError("Exécutez d’abord le traitement des données de développement."); return; }
     let request: NestedRequest;
     try {
       request = { ...draftRequest(), tracking: { enabled: trackInMlflow, experiment_name: experimentName } };
@@ -260,15 +279,28 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
     const version = ++requestVersion.current;
     setResult(null); setLastRequest(null); setError(""); setLoading(true);
     try {
-      const response = await api<NestedResult>("/evaluate-nested", request);
+      const response = protectedMode
+        ? await api<{ result: NestedResult }>("/protected/model-selection", request).then(value => value.result)
+        : await api<NestedResult>("/evaluate-nested", request);
       requireDatasetMatch(datasetFingerprint, response.contract?.dataset_fingerprint);
-      if (requestVersion.current === version) { setResult(response); setLastRequest(request); }
+      if (requestVersion.current === version) { setResult(response); setLastRequest(request); setConfigurationFrozen(false); }
     }
     catch (reason) {
       if (requestVersion.current === version)
         setError(reason instanceof Error ? reason.message : "Évaluation indisponible.");
     }
     finally { if (requestVersion.current === version) setLoading(false); }
+  }
+  async function freezeProtectedConfiguration() {
+    if (!protectedMode || !(processingComplete || developmentProcessed) || !result || !lastRequest || loading) return;
+    setLoading(true); setError("");
+    try {
+      const frozen = await api<{ configuration_fingerprint: string }>("/protected/freeze", lastRequest);
+      setConfigurationFrozen(true);
+      setProtectedStageStatus(`Configuration figée · ${frozen.configuration_fingerprint.slice(0, 12)}`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Le serveur a refusé le gel de la configuration.");
+    } finally { setLoading(false); }
   }
   async function reserveFinal() {
     if (loading || busy || finalConsumed) return;
@@ -291,10 +323,15 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
     } } finally { if (requestVersion.current === version) setLoading(false); }
   }
   async function runFinal() {
-    if (loading || busy || !reservation || finalConsumed) return;
+    if (loading || busy || !reservation || finalConsumed || protectedMode && !configurationFrozen) return;
     let request: NestedRequest;
     let protocol: FinalPartitionRequest;
-    try { request = { ...draftRequest(), tracking: { enabled: trackInMlflow, experiment_name: experimentName } }; protocol = finalProtocol(); }
+    try {
+      request = protectedMode && configurationFrozen && lastRequest
+        ? lastRequest
+        : { ...draftRequest(), tracking: { enabled: trackInMlflow, experiment_name: experimentName } };
+      protocol = finalProtocol();
+    }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Protocole invalide."); return; }
     const version = ++requestVersion.current;
     setFinalResult(null); setFinalMessage("Évaluation finale en cours…"); setError(""); setLoading(true);
@@ -337,7 +374,7 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
     <p className="muted">Changer la tâche revient à l’import pour la confirmer auprès du serveur.</p>
     {catalogError && <p role="alert" className="notice error">{catalogError}</p>}
     {!catalog && <button type="button" disabled={busy || loading} onClick={() => setRetry(value => value + 1)}>Recharger les capacités du serveur</button>}
-    <form onSubmit={event => void submit(event)}><fieldset disabled={busy || loading || !catalog || task === "auto"}>
+    <form onSubmit={event => void submit(event)}><fieldset disabled={busy || loading || !catalog || task === "auto" || protectedMode && configurationFrozen}>
       <div className="advanced-grid">
         <label className="field">Modèle Nested CV<select aria-label="Modèle Nested CV" value={family} onChange={event => { invalidate(); setFamily(event.target.value); }}>
           {familyChoices.map(name => <option key={name} value={name}>{name === "knn" ? `KNN ${task === "regression" ? "régression" : "classification"}` : name}</option>)}</select></label>
@@ -371,11 +408,13 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
       <label><input type="checkbox" checked={trackInMlflow} onChange={event => setTrackInMlflow(event.target.checked)} /> Enregistrer les métriques dans MLflow (facultatif)</label>
       {trackInMlflow && <label className="field">Expérience MLflow<input aria-label="Expérience MLflow" maxLength={80} value={experimentName} onChange={event => setExperimentName(event.target.value)} /></label>}
       <p className="muted">Une colonne de groupe est exclue des features ; la colonne temporelle sert uniquement au découpage. Les classes absentes d’un train provoquent une erreur explicite.</p>
-      <button className="primary" type="submit">Lancer la Nested CV</button>
+      <button className="primary" type="submit" disabled={loading || busy || protectedMode && (!(processingComplete || developmentProcessed) || configurationFrozen)}>{protectedMode ? "Sélectionner le modèle sur le développement" : "Lancer la Nested CV"}</button>
     </fieldset></form>
     {loading && <p role="status">Nested CV en cours dans le worker Python… Le calcul peut durer plusieurs minutes.</p>}
     {error && <p role="alert" className="notice error">Calcul non réalisé — protocole rejeté ou configuration invalide : {error}</p>}
     {result && <><button type="button" onClick={exportResult}>Exporter les résultats Nested CV (JSON)</button>
+      {protectedMode && <><p role="status">{protectedStageStatus || "Sélection calculée uniquement sur les données de développement."}</p>
+        <button type="button" disabled={busy || loading || configurationFrozen || !(processingComplete || developmentProcessed)} onClick={() => void freezeProtectedConfiguration()}>{configurationFrozen ? "Configuration figée" : "Figer la configuration"}</button></>}
       {result.tracking && result.tracking.status !== "disabled" && <p role="status">Suivi MLflow : {result.tracking.message}{result.tracking.run_id ? ` (${result.tracking.run_id})` : ""}</p>}
       <NestedResults result={result} selectionMethod={method} family={family} request={lastRequest} /></>}
     <section aria-label="Évaluation du test final"><h3>Test final indépendant</h3>
@@ -385,7 +424,7 @@ export function NestedEvaluationPanel({ sessionId, datasetFingerprint, columns, 
         onChange={event => { invalidate(); setHoldoutPercent(event.target.valueAsNumber); }} /></label>}
       {!reservedProtocol && <button type="button" disabled={busy || loading || !catalog || !!finalResult || finalConsumed} onClick={() => void reserveFinal()}>Réserver le test final</button>}
       {reservation && <><p className="muted">Réservation : {reservation.development_positions.length} lignes de développement · {reservation.final_test_positions.length} lignes de test · {reservation.embargo_positions?.length ?? 0} lignes de gap.</p>
-        <button type="button" disabled={busy || loading || !!finalResult || finalConsumed} onClick={() => void runFinal()}>Calculer une fois sur le test final</button></>}
+        <button type="button" disabled={busy || loading || !!finalResult || finalConsumed || protectedMode && !configurationFrozen} onClick={() => void runFinal()}>Calculer une fois sur le test final</button></>}
       <p role="status">{finalMessage}</p>
       {finalResult && <><p>Résultat final calculé : {finalResult.family} · {finalResult.split} · {finalResult.final_test_row_count} lignes de test.</p>
         {finalResult.tracking && finalResult.tracking.status !== "disabled" && <p role="status">Suivi MLflow : {finalResult.tracking.message}{finalResult.tracking.run_id ? ` (${finalResult.tracking.run_id})` : ""}</p>}

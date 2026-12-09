@@ -31,6 +31,20 @@ describe("Nested CV contract", () => {
     expect(html).toContain('type="checkbox"');
     expect(html).not.toContain("Test final</th>");
   });
+  it("keeps protected model selection and final evaluation locked until processing and freeze", () => {
+    const reservation = { dataset_fingerprint: "a", protocol_fingerprint: "p",
+      development_positions: [0, 1], final_test_positions: [2], embargo_positions: [],
+      split: "row", seed: 42, actual_fraction: 1 / 3 } as FinalPartition;
+    const html = renderToStaticMarkup(<NestedEvaluationPanel sessionId="s" datasetFingerprint="a"
+      columns={["signal", "target"]} target="target" task="classification" options={{}} busy={false}
+      protectedMode processingComplete={false} initialReservation={reservation}
+      reservedProtocol={{ session_id: "s", dataset_fingerprint: "a", mode: "final_holdout", split: "row",
+        seed: 42, stratify: true, holdout_fraction: .1, group_column: null, time_column: null,
+        time_gap_rows: 0, version: 1 }} onTaskChange={() => {}} />);
+    expect(html).toContain("Sélectionner le modèle sur le développement");
+    expect(html).toContain("disabled=\"\"");
+    expect(html).not.toContain("Test final</th>");
+  });
   it("explains reservation reuse and the one-shot consequence after changes", () => {
     expect(finalInvalidationMessage(false, true, true)).toContain("réservation du test final reste valide");
     expect(finalInvalidationMessage(false, false, false)).toContain("Réservez le test final");

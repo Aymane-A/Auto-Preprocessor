@@ -154,10 +154,22 @@ export type SelectionPreview = { selected: string[]; rejected: string[]; origina
     output_schema: string[]; sample: Row[] } };
 export type Result = {
   dataset_fingerprint?: string; configuration_fingerprint?: string; recipe_schema_version?: number;
-  imbalance?: { method: string; before: Imbalance; after: Imbalance; test: Imbalance; synthetic_rows: number; warnings: string[]; parameters: Record<string, number> } | null;
+  imbalance?: { method: string; before: Imbalance; after: Imbalance; test: Imbalance; synthetic_rows: number;
+    duplicated_rows?: number; provenance?: { file: string; row_index_base: number; marked_rows: number; note: string };
+    warnings: string[]; parameters: Record<string, number> } | null;
   input_shape: Shape; train_shape: Shape; test_shape: Shape; full_shape: Shape;
   output_columns: string[]; warnings: string[]; downloads: string[];
   worker: { elapsed_seconds: number; peak_rss_bytes: number };
+};
+
+export type ProtectedWorkflowState = {
+  processed: boolean;
+  selection: { fingerprint: string; result: NestedResult; request: NestedRequest } | null;
+  frozen: { fingerprint: string; integrity?: string } | null;
+  processing_result: Result | null;
+  reservation: FinalPartition | null;
+  protocol: Omit<FinalPartitionRequest, "session_id" | "dataset_fingerprint"> | null;
+  evaluation_status: string;
 };
 export type TransformationReport = {
   summary: Record<string, unknown>;

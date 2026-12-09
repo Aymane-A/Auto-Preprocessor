@@ -147,16 +147,17 @@ def test_unsupervised_and_all_raw():
                                       frame.sort_values("count").reset_index(drop=True))
 
 
-def test_invalid_requests_and_cleanup():
+def test_invalid_requests_and_cleanup(tmp_path):
     """Reject oversize, malformed, path-like and unauthorized requests and expire data."""
-    app = create_app(max_table_bytes=64)
+    app = create_app(max_table_bytes=64, storage_root=tmp_path / "sessions")
     with TestClient(app, base_url="http://localhost") as client:
         assert client.post("/api/upload", files={"file": ("large.csv", b"a,b\n" * 20)}).status_code == 413
         assert client.post("/api/upload", files={"file": ("invalid.xlsx", b"not Excel")}).status_code == 422
         assert client.post("/api/upload", files={"file": ("payload.joblib", b"pickle")}).status_code == 415
         assert client.post("/api/upload", json={"path": "data/a.csv"}).status_code == 415
         assert client.post("/api/upload", headers={"Origin": "https://example.org"}).status_code == 403
-        assert not list(app.state.store.root.iterdir())
+        assert all(item.name.startswith("sessions.sqlite3") for item in app.state.store.root.iterdir())
+        assert not any(item.is_dir() for item in app.state.store.root.iterdir())
         loaded = upload(client, "../source.csv", b"a,b\n1,1\n2,1\n")
         assert loaded["filename"] == "source.csv"
         session_id = loaded["session_id"]

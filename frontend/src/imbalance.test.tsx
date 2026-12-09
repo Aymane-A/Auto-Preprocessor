@@ -48,12 +48,13 @@ describe("imbalance controls", () => {
     const profile = (counts: Record<string, number>) => ({ counts, minority_ratio: .2, imbalance_ratio: 4, level: "modéré" });
     const result = { input_shape: [100, 2], train_shape: [80, 2], test_shape: [20, 2], full_shape: [100, 2],
       output_columns: ["amount", "target"], warnings: [], downloads: [], worker: { elapsed_seconds: 1, peak_rss_bytes: 1024 },
-      imbalance: { method: "SMOTENC", before: profile({ "0": 60, "1": 20 }), after: profile({ "0": 60, "1": 30 }),
+      imbalance: { method: "SMOTENC", before: profile({ "0": 60, "1": 20 }), after: profile({ "0": 60, "1": 30 }), duplicated_rows: 0,
         test: profile({ "0": 16, "1": 4 }), synthetic_rows: 10, warnings: [], parameters: {} } } as Result;
     const html = renderToStaticMarkup(<ExecutionPanel {...common} result={result} view="exports" />);
     expect(html).toContain("Train avant : 0 : 60, 1 : 20");
     expect(html).toContain("test intact : 0 : 16, 1 : 4");
-    expect(html).toContain("10 lignes synthétiques");
+    expect(html).toContain("10 lignes ajoutées (synthétiques ou dupliquées)");
+    expect(html).toContain("La provenance du train est indisponible");
     expect(html).not.toContain("{&quot;");
   });
 });

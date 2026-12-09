@@ -46,7 +46,15 @@ function App() {
   const [finalDraft, setFinalDraft] = useState<FinalDraft>(defaultFinalDraft);
   const reducedMotion = useReducedMotionPreference();
   const { step, dataset, busy, result } = state;
-  useEffect(() => { setFinalDraft(defaultFinalDraft); }, [dataset?.session_id]);
+  useEffect(() => {
+    setProtectedMode(!!dataset?.protected);
+    if (dataset?.protected && state.finalProtocol) setFinalDraft({
+      split: state.finalProtocol.split, column: state.finalProtocol.group_column ?? state.finalProtocol.time_column ?? "",
+      fraction: state.finalProtocol.holdout_fraction * 100, seed: state.finalProtocol.seed,
+      gap: state.finalProtocol.time_gap_rows,
+    });
+    else setFinalDraft(defaultFinalDraft);
+  }, [dataset?.session_id, dataset?.protected, state.finalProtocol]);
   const current = stages[step];
   const appliedOptions = useMemo(() => ({ ...state.options, test_size_pct: state.testSize }), [state.options, state.testSize]);
   const selectionIdentity = JSON.stringify([dataset?.session_id, state.config, state.options, state.choices, state.testSize]);
@@ -172,7 +180,7 @@ function App() {
             {step === 1 && (state.eda ? <>
               {state.reservation && <p className="notice">Analyse descriptive du développement uniquement ({state.reservation.development_positions.length} lignes). Le test final reste masqué.</p>}
               <EdaPanel eda={state.eda} feature={state.feature} featureError={state.featureError} busy={!!busy} onFeature={state.selectFeature} />
-              {dataset && <DatasetDiagnosisPanel key={`${dataset.session_id}|${JSON.stringify(appliedOptions)}|${JSON.stringify(state.choices)}`}
+              {dataset && <DatasetDiagnosisPanel key={`diagnosis|${dataset.session_id}|${JSON.stringify(appliedOptions)}|${JSON.stringify(state.choices)}`}
                 sessionId={dataset.session_id} fingerprint={dataset.dataset_fingerprint}
                 options={appliedOptions} choices={state.choices} busy={!!busy} />}
               <div className="advance"><button className="primary" disabled={!!busy} onClick={() => go(2)}>Voir les recommandations</button></div>
@@ -194,10 +202,10 @@ function App() {
                 busy={!!busy} onChoice={state.choose} />}
               <PipelinePanel rows={state.recommendations} choices={state.choices} busy={!!busy}
                 onChoice={state.choose} workflow={state.nodes} onNavigate={go} />
-              {dataset && <PipelineExplainer key={`${dataset.session_id}|${JSON.stringify(appliedOptions)}|${JSON.stringify(state.choices)}`}
+              {dataset && <PipelineExplainer key={`explainer|${dataset.session_id}|${JSON.stringify(appliedOptions)}|${JSON.stringify(state.choices)}`}
                 sessionId={dataset.session_id} fingerprint={dataset.dataset_fingerprint}
                 options={appliedOptions} choices={state.choices} busy={!!busy} />}
-              {dataset && <PipelineAdvisor key={`${dataset.session_id}|${JSON.stringify(appliedOptions)}|${JSON.stringify(state.choices)}`}
+              {dataset && <PipelineAdvisor key={`advisor|${dataset.session_id}|${JSON.stringify(appliedOptions)}|${JSON.stringify(state.choices)}`}
                 sessionId={dataset.session_id} fingerprint={dataset.dataset_fingerprint}
                 options={appliedOptions} choices={state.choices} rows={state.recommendations}
                 busy={!!busy} onApply={state.applyAdvisor} />}
@@ -245,6 +253,8 @@ function App() {
                 sessionId={dataset.session_id} datasetFingerprint={dataset.dataset_fingerprint} columns={dataset.columns} target={state.config.target}
                 task={state.config.task} options={state.options} busy={!!busy}
                 initialReservation={state.reservation} reservedProtocol={state.finalProtocol}
+                protectedState={state.protectedState}
+                protectedMode={dataset.protected} processingComplete={!!result}
                 onTaskChange={task => { state.changeConfig({ ...state.config, task }); go(0); }} />}
               <section className="processing-overview">
                 <ScientificScene label="État du parcours" nodes={state.nodes} running={state.processing} onSelect={go} />
@@ -259,12 +269,13 @@ function App() {
               {state.recommendations && <CleaningPanel rows={state.recommendations} choices={state.choices} selected={state.selected}
                 preview={state.preview} busy={!!busy} onChoice={state.choose} onReset={state.acceptAll}
                 onPreview={state.compare} view="preview" />}
-              {dataset.protected ? <p className="notice">L’export 20 % reste disponible dans une session standard. Cette session garde le test final réservé pour l’évaluation indépendante.</p> : <ExecutionPanel sessionId={dataset.session_id} busy={!!busy} runDisabled={!selectionConfirmed} result={result} onRun={size => void state.run(size)}
+              {dataset.protected && <p className="notice">Exécution et exports limités aux lignes de développement. Le test final reste réservé pour l’évaluation indépendante.</p>}
+              <ExecutionPanel sessionId={dataset.session_id} busy={!!busy} runDisabled={!selectionConfirmed} result={result} onRun={size => void state.run(size)}
                 imbalance={state.eda?.imbalance} options={state.options} onImbalance={state.changeImbalance}
                 rawCategorical={dataset.columns.some(col => state.choices[col] === "none" && /object|string|category/.test(dataset.dtypes[col] ?? ""))}
                 view="run" testSize={state.testSize} onTestSize={value => {
                   state.changeTestSize(value);
-                }} />}
+                }} />
               {result && <div className="advance"><button className="primary" disabled={!!busy} onClick={() => void state.openExports()}>Voir les exports</button></div>}
             </>}
 

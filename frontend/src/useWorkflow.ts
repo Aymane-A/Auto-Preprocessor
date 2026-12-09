@@ -1,42 +1,55 @@
 /** Shared lifecycle for backend requests, selections and the six workflow stages. */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError, buildEvaluationRequest, downloadFile, featureEdaPath, resolvedChoice, requireDatasetMatch, uploadTable } from "./api";
-import type { Choice, Choices, Options, EvaluationResult, Eda, Feature, Preview, Recommendation, Result, TransformationReport, Upload, FinalPartition, FinalPartitionRequest } from "./api";
+import type { Choice, Choices, Options, EvaluationResult, Eda, Feature, Preview, Recommendation, Result, TransformationReport, Upload, FinalPartition, FinalPartitionRequest, ProtectedWorkflowState } from "./api";
 import type { Configuration } from "./panels";
 import type { SceneNode } from "./ScientificScene";
 import { stages } from "./workflow";
 
 const initialConfig: Configuration = { mode: "supervised", target: "", task: "auto" };
+const WORKFLOW_STORAGE_KEY = "autoprepa.workflow.v1";
+
+function savedWorkflow() {
+  try { return JSON.parse(sessionStorage.getItem(WORKFLOW_STORAGE_KEY) ?? "null"); }
+  catch { return null; }
+}
 
 export function useWorkflow() {
-  const [step, setStep] = useState(0);
-  const [dataset, setDataset] = useState<Upload | null>(null);
-  const [config, setConfig] = useState(initialConfig);
-  const [configured, setConfigured] = useState(false);
-  const [reservation, setReservation] = useState<FinalPartition | null>(null);
-  const [finalProtocol, setFinalProtocol] = useState<FinalPartitionRequest | null>(null);
+  const [step, setStep] = useState(() => savedWorkflow()?.step ?? 0);
+  const [dataset, setDataset] = useState<Upload | null>(() => savedWorkflow()?.dataset ?? null);
+  const [config, setConfig] = useState<Configuration>(() => savedWorkflow()?.config ?? initialConfig);
+  const [configured, setConfigured] = useState(() => savedWorkflow()?.configured ?? false);
+  const [reservation, setReservation] = useState<FinalPartition | null>(() => savedWorkflow()?.reservation ?? null);
+  const [finalProtocol, setFinalProtocol] = useState<FinalPartitionRequest | null>(() => savedWorkflow()?.finalProtocol ?? null);
+  const [protectedState, setProtectedState] = useState<ProtectedWorkflowState | null>(null);
   const [eda, setEda] = useState<Eda | null>(null);
   const [feature, setFeature] = useState<Feature | null>(null);
   const [featureError, setFeatureError] = useState("");
   const [analysisNote, setAnalysisNote] = useState("");
   const [recommendations, setRecommendations] = useState<Recommendation[] | null>(null);
-  const [choices, setChoices] = useState<Choices>({});
+  const [choices, setChoices] = useState<Choices>(() => savedWorkflow()?.choices ?? {});
   const [selected, setSelected] = useState<string | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [result, setResult] = useState<Result | null>(null);
+  const [result, setResult] = useState<Result | null>(() => savedWorkflow()?.result ?? null);
   const [report, setReport] = useState<TransformationReport | null>(null);
   const [busy, setBusy] = useState("");
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState("");
   const [failedStep, setFailedStep] = useState<number | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
-  const [testSize, setTestSize] = useState(20);
-  const [options, setOptions] = useState<Options>({});
+  const [testSize, setTestSize] = useState(() => savedWorkflow()?.testSize ?? 20);
+  const [options, setOptions] = useState<Options>(() => savedWorkflow()?.options ?? {});
   const [evaluation, setEvaluation] = useState<EvaluationResult | null>(null);
   const [afterEda, setAfterEda] = useState<Eda | null>(null);
   const [pipelineReviewed, setPipelineReviewed] = useState(false);
   const lock = useRef(false);
   const context = useRef(0);
+
+  useEffect(() => {
+    if (!dataset) { sessionStorage.removeItem(WORKFLOW_STORAGE_KEY); return; }
+    sessionStorage.setItem(WORKFLOW_STORAGE_KEY, JSON.stringify({ step, dataset, config, configured,
+      reservation, finalProtocol, choices, result, testSize, options }));
+  }, [step, dataset, config, configured, reservation, finalProtocol, choices, result, testSize, options]);
 
   function resetResults() {
     context.current++;
@@ -82,6 +95,46 @@ export function useWorkflow() {
       setRecommendations(data.features); setAnalysisNote(data.sample_note ?? "");
     }
   }
+
+  useEffect(() => {
+    if (!dataset?.protected || !configured) { setProtectedState(null); return; }
+    let cancelled = false;
+    void (async () => {
+      try {
+        let remote: ProtectedWorkflowState | null = null;
+        // This is an idempotent state read. Session operations are deliberately
+        // non-blocking and return 409 while holding the session lock; retry that
+        // transient contention for at most five seconds without bypassing the lock.
+        for (let attempt = 0; attempt < 20 && !remote; attempt++) {
+          try {
+            remote = await api<ProtectedWorkflowState>(
+              `/protected/state/${encodeURIComponent(dataset.session_id)}`);
+          } catch (reason) {
+            if (!(reason instanceof ApiError && reason.status === 409) || attempt === 19) throw reason;
+            await new Promise(resolve => setTimeout(resolve, 250));
+          }
+        }
+        if (cancelled) return;
+        if (!remote) return;
+        setProtectedState(remote);
+        if (remote.reservation) setReservation(remote.reservation);
+        if (remote.protocol) setFinalProtocol({ ...remote.protocol, session_id: dataset.session_id,
+          dataset_fingerprint: dataset.dataset_fingerprint });
+        if (remote.processing_result) setResult(remote.processing_result);
+        if (!eda) {
+          const restoredEda = await api<Eda>(`/eda/${dataset.session_id}`);
+          if (!cancelled) {
+            setEda(restoredEda);
+            const first = restoredEda.features.find(item => item.type === "numérique") ?? restoredEda.features[0];
+            if (first) setFeature(await loadFeature(dataset.session_id, first.column, choices));
+          }
+        }
+      } catch (reason) {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : "La session protégée n’a pas pu être restaurée.");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [dataset?.session_id, configured]);
 
   async function navigate(index: number) {
     if (lock.current || index < 0 || index > 6) return;
@@ -228,7 +281,7 @@ export function useWorkflow() {
     try {
       await perform("Traitement dans le worker Python…", async () => {
         const generation = context.current;
-        const next = await api<Result>("/preprocess", {
+        const next = await api<Result>(dataset.protected ? "/process-development" : "/preprocess", {
           session_id: dataset.session_id, dataset_fingerprint: dataset.dataset_fingerprint, choices, options: { ...options, test_size_pct: testSize },
         });
         if (generation !== context.current) return;
@@ -349,7 +402,7 @@ export function useWorkflow() {
     disabled: !!busy || (index > 0 && !configured) || (index === 6 && !result),
   }));
 
-  return { step, dataset, config, configured, reservation, finalProtocol, eda, feature, featureError, recommendations, choices, selected, preview, result, report,
+  return { step, dataset, config, configured, reservation, finalProtocol, protectedState, eda, feature, featureError, recommendations, choices, selected, preview, result, report,
     busy, processing, error, uploadProgress, testSize, pipelineReviewed, nodes, options, evaluation, afterEda, analysisNote,
     applyOptions, applyAdvisor, changeFeatureEngineering, evaluate, inspectResults, prepareExcel, importConfiguration, closeSession, download,
     changeTestSize, changeImbalance, setPipelineReviewed, navigate, importFile, changeConfig, configure, compare, choose,

@@ -4,6 +4,22 @@ import { EdaPanel, ExecutionPanel } from "./panels";
 import type { Eda, Result } from "./api";
 
 const common = { sessionId:"s", busy:false, result:null, onRun:()=>{}, testSize:20, onTestSize:()=>{}, onImbalance:()=>{} };
+describe("Step 06 test percentage label", () => {
+  it("explains the development-only split in Protected Evaluation Mode", () => {
+    const html = renderToStaticMarkup(<ExecutionPanel {...common} protectedMode />);
+    expect(html).toContain("Part du test interne (%)");
+    expect(html).toContain("Ce découpage concerne uniquement les données de développement pour les exports train/test. Il ne modifie pas le test final réservé.");
+    expect(html).toContain("Le découpage interne est aléatoire (stratifié pour la classification). Il est indépendant du protocole du test final, qui peut être temporel ou groupé.");
+    expect(html).toContain('min="1" max="50" required="" value="20"');
+  });
+  it("keeps the original Standard Mode label and copy", () => {
+    const html = renderToStaticMarkup(<ExecutionPanel {...common} />);
+    expect(html).toContain("Part du test (%)");
+    expect(html).toContain("Les paramètres sont appris sur le train. Le test est transformé avec ces paramètres.");
+    expect(html).not.toContain("Part du test interne (%)");
+    expect(html).not.toContain("Ce découpage concerne uniquement les données de développement");
+  });
+});
 describe("imbalance controls", () => {
   it("defaults to no resampling and reveals relevant parameters", () => {
     const imbalance={counts:{"0":98,"1":2},minority_ratio:.02,imbalance_ratio:49,level:"sévère"};

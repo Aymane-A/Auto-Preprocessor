@@ -1,9 +1,10 @@
 # AutoPrepa
 
-**Release version: 1.1.0.** See the [v1.1.0 release notes](RELEASE_NOTES_v1.1.0.md)
-and the [v1.0.0 release notes](RELEASE_NOTES_v1.0.0.md).
-The [`release_candidate/`](release_candidate/README.md) directory is the frozen,
-validated v1.0.0 snapshot; it does not contain the v1.1.0 additions.
+**Latest tagged release: v1.1.5.** See the [v1.1.5 release notes](RELEASE_NOTES_v1.1.5.md),
+[v1.1.0 release notes](RELEASE_NOTES_v1.1.0.md), and
+[v1.0.0 release notes](RELEASE_NOTES_v1.0.0.md).
+The [`release_candidate/`](release_candidate/README.md) directory remains the frozen,
+validated v1.0.0 snapshot. It does not contain later release features.
 
 **A local Windows application for inspecting and preparing tabular data for machine learning.**
 
@@ -19,7 +20,7 @@ It supports supervised classification and regression, as well as unsupervised pr
 - Configure imputation, scaling, outlier handling, categorical and text encoding, feature selection, and class-imbalance handling.
 - Compare preprocessing configurations using cross-validation, including nested evaluation options.
 - Configure Feature Engineering recipes and the custom KNN engine.
-- Reserve a protected final holdout and evaluate it once after development CV.
+- In Protected Evaluation Mode, reserve a final holdout by row, group, or time protocol; keep preprocessing and model selection on development rows, freeze the configuration, and evaluate the reserved rows once. The Step 06 internal test percentage splits development data for exports and does not resize the final holdout.
 - Optionally record safe evaluation summaries with local MLflow.
 - Optionally request local encoding advice from Ollama using `qwen3.5:9b`.
 - Review a deterministic, train-scoped Dataset Diagnosis of missingness, duplicates, outliers, identifier and leakage signals, class imbalance, and target association, with optional local interpretation.
@@ -54,6 +55,7 @@ Frontend dependencies and build tools are locked in `frontend/package-lock.json`
 ```powershell
 git clone https://github.com/Aymane-A/Auto-Preprocessor.git
 cd Auto-Preprocessor
+git checkout v1.1.5
 ```
 
 ### 2. Set up the Python environment
@@ -180,6 +182,8 @@ For v1.1.0, the full Python suite on a fresh clone completed **719 passed,
 the added features is in the [M8.1 Dataset Diagnosis report](docs/M8_1_DATASET_DIAGNOSIS_VALIDATION_2026-12-02.md),
 the [M8.2 Pipeline Explainer report](docs/M8_2_PIPELINE_EXPLAINER_VALIDATION_2026-12-03.md),
 and the [post-release stabilization report](docs/POST_RELEASE_STABILIZATION_2026-11-30.md).
+
+For the v1.1.5 candidate, focused Protected Evaluation backend tests passed **16/16**, the frontend suite passed **77/77 in 17 files**, the production build passed, and both isolated Protected and Standard browser workflows passed. See the [v1.1.5 release notes](RELEASE_NOTES_v1.1.5.md) for the exact commands and limits. The full Python suite was not rerun for this candidate.
 
 The frozen v1.0.0 release candidate completed **673 passed, 2 skipped** on
 2026-11-30. See its [validation report](release_candidate/M6_RELEASE_VALIDATION.md)

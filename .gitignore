@@ -68,3 +68,7 @@ htmlcov/
 *.pfx
 *.key
 .secrets/
+/.autoprepa-data/
+/.pytest_tmp_*/
+/.pytest-tmp-*/
+/frontend/node-compile-cache/

@@ -271,23 +271,26 @@ export function CleaningPanel({ rows, choices, selected, preview, busy, onChoice
 const exports = [["train", "Train CSV"], ["test", "Test CSV"], ["full", "Complet CSV"], ["train_provenance", "Provenance du train CSV"], ["report_xlsx", "Rapport Excel"], ["report_json", "Rapport JSON"], ["full_xlsx", "Dataset Excel"], ["preprocessor", "Préprocesseur des variables traitées"]];
 
 /** Launch a train/test fit and present its downloadable artifacts. */
-export function ExecutionPanel({ sessionId, busy, runDisabled = false, result, onRun, view = "all", testSize, onTestSize, onDownload, imbalance, options, onImbalance, rawCategorical }: {
+export function ExecutionPanel({ sessionId, busy, runDisabled = false, result, onRun, view = "all", testSize, onTestSize, onDownload, imbalance, options, onImbalance, rawCategorical, protectedMode = false }: {
   sessionId: string; busy: boolean; result: Result | null; onRun: (testSize: number) => void;
   runDisabled?: boolean;
   onDownload?: (kind: string) => void;
   view?: "all" | "run" | "exports"; testSize: number; onTestSize: (value: number) => void;
   imbalance?: Imbalance | null; options?: Options; onImbalance?: (next: Options) => void;
   rawCategorical?: boolean;
+  protectedMode?: boolean;
 }) {
   return <>
     {view !== "exports" && <section className="panel">
       <h2>Ajustement et découpage</h2>
       <p className="muted">Les paramètres sont appris sur le train. Le test est transformé avec ces paramètres.</p>
       <form className="run-form" onSubmit={event => { event.preventDefault(); if (!runDisabled) onRun(testSize); }}>
-        <label className="field">Part du test (%)
+        <label className="field">{protectedMode ? "Part du test interne (%)" : "Part du test (%)"}
           <input type="number" min={1} max={50} required disabled={busy} value={Number.isNaN(testSize) ? "" : testSize}
             onChange={e => onTestSize(e.currentTarget.valueAsNumber)} />
         </label>
+        {protectedMode && <><p className="muted">Ce découpage concerne uniquement les données de développement pour les exports train/test. Il ne modifie pas le test final réservé.</p>
+          <p className="muted">Le découpage interne est aléatoire (stratifié pour la classification). Il est indépendant du protocole du test final, qui peut être temporel ou groupé.</p></>}
         {imbalance && <><label className="field">Gestion du déséquilibre
           <select disabled={busy} value={String(options?.imbalance_method ?? "none")} onChange={e => onImbalance?.({imbalance_method:e.target.value})}>
             <option value="none">Aucun</option><option value="class_weight">Pondération des classes</option>

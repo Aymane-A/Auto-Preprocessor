@@ -125,3 +125,47 @@ def test_protected_processing_selection_freeze_and_final_evaluation_happy_path(t
         persisted = client.get(f"/api/final-result/{identity['session_id']}")
         assert persisted.status_code == 200
         assert persisted.json()["final_test_metrics"] == evaluated.json()["final_test_metrics"]
+
+
+def test_internal_test_percentage_does_not_change_protected_reservation(tmp_path):
+    rows = 80
+    frame = pd.DataFrame({
+        "signal": list(range(rows)),
+        "time": pd.date_range("2024-01-01", periods=rows, freq="D").astype(str),
+        "target": [index % 2 for index in range(rows)],
+        "protected_marker": [""] * 64 + [f"PROTECTED_SENTINEL_{index}" for index in range(64, rows)],
+    })
+    with TestClient(create_app(storage_root=tmp_path / "store"), base_url="http://localhost") as client:
+        uploaded = client.post("/api/upload?protected=1", files={
+            "file": ("internal-split.csv", frame.to_csv(index=False).encode())})
+        assert uploaded.status_code == 200, uploaded.text
+        identity = {"session_id": uploaded.json()["session_id"],
+                    "dataset_fingerprint": uploaded.json()["dataset_fingerprint"]}
+        protocol = {**identity, "mode": "final_holdout", "split": "time", "seed": 7,
+                    "holdout_fraction": .2, "time_column": "time", "time_gap_rows": 0}
+        configured = client.post("/api/config", json={**identity, "mode": "supervised",
+            "target": "target", "task": "classification", "final_protocol": protocol})
+        assert configured.status_code == 200, configured.text
+        original = configured.json()["reservation"]
+        assert len(original["development_positions"]) == 64
+        assert original["final_test_positions"] == list(range(64, rows))
+
+        for percentage, expected_internal_test_rows in ((20, 13), (30, 20)):
+            processed = client.post("/api/process-development", json={**identity, "choices": {},
+                "options": {"test_size_pct": percentage, "outlier_method": "none",
+                            "selection_method": "variance"}})
+            assert processed.status_code == 200, processed.text
+            body = processed.json()
+            assert body["scope"] == "development"
+            assert body["input_shape"][0] == 64
+            assert body["test_shape"][0] == expected_internal_test_rows
+            assert body["train_shape"][0] == 64 - expected_internal_test_rows
+            for kind in ("train", "test", "full", "report_json"):
+                exported = client.get(f"/api/download/{identity['session_id']}/{kind}")
+                assert exported.status_code == 200, exported.text
+                assert b"PROTECTED_SENTINEL_" not in exported.content
+            state = client.get(f"/api/protected/state/{identity['session_id']}")
+            assert state.status_code == 200, state.text
+            current = state.json()["reservation"]
+            assert current["final_test_positions"] == original["final_test_positions"]
+            assert current["protocol_fingerprint"] == original["protocol_fingerprint"]

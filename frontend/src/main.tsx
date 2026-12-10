@@ -270,7 +270,7 @@ function App() {
                 preview={state.preview} busy={!!busy} onChoice={state.choose} onReset={state.acceptAll}
                 onPreview={state.compare} view="preview" />}
               {dataset.protected && <p className="notice">Exécution et exports limités aux lignes de développement. Le test final reste réservé pour l’évaluation indépendante.</p>}
-              <ExecutionPanel sessionId={dataset.session_id} busy={!!busy} runDisabled={!selectionConfirmed} result={result} onRun={size => void state.run(size)}
+              <ExecutionPanel sessionId={dataset.session_id} busy={!!busy} runDisabled={!selectionConfirmed} result={result} onRun={size => void state.run(size)} protectedMode={dataset.protected}
                 imbalance={state.eda?.imbalance} options={state.options} onImbalance={state.changeImbalance}
                 rawCategorical={dataset.columns.some(col => state.choices[col] === "none" && /object|string|category/.test(dataset.dtypes[col] ?? ""))}
                 view="run" testSize={state.testSize} onTestSize={value => {

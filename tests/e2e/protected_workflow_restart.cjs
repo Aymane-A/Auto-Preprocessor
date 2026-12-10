@@ -138,12 +138,17 @@ async function main() {
     await page.getByRole('button', { name: 'Configurer le pipeline' }).click();
     await page.getByRole('button', { name: 'Configurer les variables créées' }).click();
     await page.getByRole('button', { name: 'Vérifier la sélection et exécuter' }).click();
+    await page.getByLabel('Part du test interne (%)').fill('30');
+    assert.match(await page.locator('body').innerText(), /Ce découpage concerne uniquement les données de développement pour les exports train\/test/);
+    assert.match(await page.locator('body').innerText(), /Le découpage interne est aléatoire \(stratifié pour la classification\)/);
     await page.getByLabel(/Gestion du déséquilibre/).selectOption('random_over');
     await page.getByRole('button', { name: 'Calculer l’aperçu de sélection' }).click();
     await page.getByLabel(/Je confirme la sélection/).check();
     const processResponse = page.waitForResponse(response => response.url().endsWith('/api/process-development') && response.request().method() === 'POST');
     await page.getByRole('button', { name: 'Exécuter le prétraitement' }).click();
     const processed = await processResponse;
+    assert.equal(processed.request().postDataJSON().options.test_size_pct, 30);
+    facts.internal_test_size_pct = 30;
     console.log('Development processing returned', processed.status());
     assert.equal(processed.status(), 200, await processed.text());
     const processedBody = await processed.json();
